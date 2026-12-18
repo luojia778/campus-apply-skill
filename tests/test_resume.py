@@ -1,0 +1,169 @@
+"""Only synthetic records. The tiny Office/PDF fixtures live in temporary storage."""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from xml.sax.saxutils import escape
+from zipfile import ZipFile
+
+SKILL = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "campus-apply"
+sys.path.insert(0, str(SKILL / "scripts"))
+import resume
+
+
+def make_docx(path, lines):
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body = "".join(f"<w:p><w:r><w:t>{escape(line)}</w:t></w:r></w:p>" for line in lines)
+    with ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", f'<w:document xmlns:w="{ns}"><w:body>{body}</w:body></w:document>')
+
+
+def make_pdf(path, text):
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595, height=842)
+    if text:
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                                 NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
+        })
+        content = DecodedStreamObject()
+        content.set_data(f"BT /F1 12 Tf 30 750 Td ({text}) Tj ET".encode("ascii"))
+        page[NameObject("/Contents")] = content
+    writer.write(str(path))
+
+
+class TestResume(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.example = json.loads((SKILL / "assets/profile.json").read_text(encoding="utf-8"))
+
+    def test_text(self):
+        path = self.root / "example.md"
+        path.write_text(
+            "姓名：演示同学 | 邮箱: demo@example.invalid | 手机：00000000000\n"
+            "毕业时间：2027年6月  英语：CET-4\n学校：示例大学\n"
+            "## 专业技能\nSQL、Python, SQL\n## 证书\n虚构证书\n"
+            "## 实习经历\n2026.07 - 2026.08 示例实验室 | 数据实习生 | 分析模拟数据\n"
+            "## 项目经历\n工具 | 开发 | 整理表单\n• 编写测试\n"
+            "图表 | 分析 | 模拟数据统计\n## 获奖经历\n虚构奖项\n",
+            encoding="utf-8-sig",
+        )
+        draft = resume.parse(path)
+        self.assertFalse(resume.validate(draft))
+        self.assertEqual(draft["name"], "演示同学")
+        self.assertEqual(draft["graduation_year"], 2027)
+        self.assertEqual(draft["phone"], "00000000000")
+        self.assertEqual(draft["email"], "demo@example.invalid")
+        self.assertEqual(draft["english"], "CET-4")
+        self.assertEqual(draft["skills"], ["SQL", "Python"])
+        self.assertEqual(draft["certificates"], ["虚构证书"])
+        self.assertEqual(draft["education"][0]["school"], "示例大学")
+        self.assertEqual(draft["internships"][0]["end"], "2026.08")
+        self.assertEqual(len(draft["projects"]), 2)
+        self.assertIn("编写测试", draft["projects"][0]["description"])
+        self.assertEqual(draft["awards"], ["虚构奖项"])
+        self.assertNotIn("confirmed", json.loads(json.dumps(draft)))
+
+    def test_docx(self):
+        path = self.root / "example.docx"
+        make_docx(path, ["姓名：演示同学", "教育经历", "2023-09 至 2027-06 示例大学 | 信息技术 | 本科"])
+        draft = resume.parse(str(path))
+        self.assertEqual(draft["major"], "信息技术")
+        self.assertEqual(draft["degree"], "本科")
+        self.assertEqual(draft["education"][0]["start"], "2023-09")
+        self.assertIsNone(draft["graduation_year"])
+
+    def test_split_labels_and_unknown_sections(self):
+        path = self.root / "example.docx"
+        make_docx(path, ["姓名", "演示同学", "英语：CET-4 其他：样例备注", "教育经历",
+                         "示例学校 本科 数据科学", "技能：SQL", "自我评价", "喜欢研究问题"])
+        draft = resume.parse(path)
+        self.assertEqual(draft["name"], "演示同学")
+        self.assertEqual(draft["english"], "CET-4")
+        self.assertEqual(draft["degree"], "本科")
+        self.assertEqual(draft["major"], "数据科学")
+        self.assertEqual(draft["skills"], ["SQL"])
+
+    def test_corrupt_or_unsupported(self):
+        for ext in (".docx", ".doc", ".txt"):
+            path = self.root / ("broken" + ext)
+            path.write_bytes(b"")
+            with self.subTest(ext=ext), self.assertRaises(ValueError):
+                resume.parse(path)
+
+    def test_blank_or_unrecognized(self):
+        blank = json.loads((SKILL / "assets/blank.json").read_text(encoding="utf-8"))
+        self.assertTrue(resume.validate(blank))
+        path = self.root / "unrecognized.txt"
+        path.write_text("这是一段没有字段标签的说明文字。", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "未识别"):
+            resume.parse(path)
+
+    @unittest.skipUnless(importlib.util.find_spec("pypdf"), "Install pypdf for PDF support")
+    def test_pdf(self):
+        path = self.root / "example.pdf"
+        make_pdf(path, "Name: Demo  Degree: Bachelor  Graduation: 2027")
+        draft = resume.parse(path)
+        self.assertEqual(draft["name"], "Demo")
+        self.assertEqual(draft["degree"], "Bachelor")
+        self.assertEqual(draft["graduation_year"], 2027)
+        make_pdf(path, "")
+        with self.assertRaises(ValueError):
+            resume.parse(path)
+
+    def test_unknowns_and_conflicts(self):
+        path = self.root / "example.txt"
+        path.write_text("姓名：演示甲\n姓名：演示乙\n教育经历\n"
+                        "甲大学|信息技术|本科\n乙大学|数据科学|硕士\n", encoding="utf-8")
+        draft = resume.parse(path)
+        self.assertEqual(draft["name"], "")
+        self.assertEqual(len(draft["education"]), 2)
+        self.assertFalse(draft["major"])
+        self.assertFalse(draft["degree"])
+        self.assertTrue(resume.validate(draft))
+
+    def test_bad_fields(self):
+        self.assertFalse(resume.validate(self.example))
+        for patch in (
+            {"name": ""}, {"email": "invalid"}, {"phone": {}}, {"graduation_year": True},
+            {"projects": ["unsupported"]}, {"preferences": {"max_choices": False}},
+            {"preferences": {"salary": -1}}, {"preferences": {"travel": 1}},
+            {"skills": [False]}, {"authorization": True}, {"preferences": {"exclude": "X"}},
+        ):
+            with self.subTest(patch=patch):
+                self.assertTrue(resume.validate({**self.example, **patch}))
+
+    def test_extract_only(self):
+        profile = self.example
+        profile["education"].append({"school": "第二示例学校"})
+        result = resume.tailor(profile, {"title": "前端开发", "jd": "JavaScript，需博士和十年经验"})
+        self.assertIn(profile["projects"][1]["name"], result.splitlines()[0])
+        self.assertIn(profile["projects"][0]["description"], result)
+        self.assertIn("第二示例学校", result)
+        self.assertNotIn("博士", result)
+        self.assertNotIn("十年", result)
+        self.assertNotIn(profile["phone"], result)
+        short = resume.tailor(profile, {"title": "数据分析", "jd": "SQL"}, 55)
+        self.assertIn(profile["projects"][0]["name"], short)
+        self.assertLessEqual(len(short.encode("utf-16-le")) // 2, 55)
+
+    def test_no_partial_claims(self):
+        profile = {"skills": ["示例🎨"]}
+        self.assertEqual(resume.tailor(profile, {}, 7), "技能｜示例🎨")
+        with self.assertRaises(ValueError):
+            resume.tailor(profile, {}, 6)
+        with self.assertRaises(ValueError):
+            resume.tailor(self.example, {}, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

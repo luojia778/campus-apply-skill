@@ -1,0 +1,451 @@
+"""Offline form plans and a conservative, opt-in single-page Playwright adapter."""
+
+from contextlib import contextmanager
+from email import policy as mime_policy
+from email.parser import BytesParser
+from hashlib import sha256
+from pathlib import Path
+import re
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+
+_LABELS = {
+    "姓名": "name", "真实姓名": "name", "手机": "phone", "手机号": "phone",
+    "联系电话": "phone", "邮箱": "email", "电子邮箱": "email", "学历": "degree",
+    "最高学历": "degree", "专业": "major", "所学专业": "major", "毕业年份": "graduation_year",
+    "英语水平": "english", "技能": "skills", "个人介绍": "tailored", "自我评价": "tailored",
+}
+_SOURCES = set(_LABELS.values()) | {"gpa", "education", "internships", "projects",
+                                    "awards", "certificates"}
+_MIMES = {".pdf": "application/pdf",
+          ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+_SUBMITTED = {"已投递", "投递成功", "已提交", "已完成的投递", "Submitted", "Application received"}
+
+
+def _require(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+
+def _origin(url):
+    _require(isinstance(url, str) and re.fullmatch(r"https://[!-~]+", url)
+             and "\\" not in url, "需要明确的 HTTPS 官网地址")
+    parts = urlsplit(url)
+    _require(not re.search(r"(?i)[?#&/][^?#&/=]*(token|secret|password|ticket|session|"
+                           r"cookie|signature|auth|api[-_]?key|email|phone)[^?#&/=]*=",
+                           unquote(url)), "不要在页面链接中放入凭据或个人资料")
+    _require(parts.netloc == parts.hostname and re.fullmatch(
+        r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}", parts.netloc),
+        "仅支持标准 HTTPS 域名，禁止凭据、IP 或额外端口")
+    return parts.netloc
+
+
+def target_url(job, form):
+    """A reviewed form may have a different path on the exact same origin."""
+    url = form.get("url", job["url"])
+    _require(_origin(url) == _origin(job["url"]), "申请页与职位不在同一来源")
+    return url
+
+
+def _platform(url):
+    host = urlsplit(url).hostname or ""
+    for suffix, name in (("zhiye.com", "beisen"), ("beisen.com", "beisen"),
+                         ("mokahr.com", "moka"), ("jobs.feishu.cn", "feishu")):
+        if host == suffix or host.endswith("." + suffix):
+            return name
+    return "generic"
+
+
+def _value(profile, source, tailored):
+    if source == "tailored":
+        return tailored.strip()
+    root, *parts = source.split(".")
+    _require(root in _SOURCES, "不支持此资料字段")
+    val = profile.get(root)
+    for part in parts:
+        if isinstance(val, list) and part.isdecimal() and int(part) < len(val):
+            val = val[int(part)]
+        elif isinstance(val, dict):
+            val = val.get(part)
+        else:
+            return ""
+    if isinstance(val, list) and all(isinstance(x, str) for x in val):
+        return "、".join(val)
+    return str(val).strip() if type(val) in (str, int, float) else ""
+
+
+def _document(spec):
+    # Never send the local path to the site. Bind the exact bytes to the preview.
+    _require(re.fullmatch(r"[0-9a-f]{64}", spec.get("sha256", "")), "缺少附件摘要")
+    path = Path(spec["path"])
+    _require(not str(path).startswith(("\\\\", "//")) and path.is_absolute()
+             and not path.is_symlink(), "请指定本地附件绝对路径")
+    ext = path.suffix.lower()
+    _require(ext in _MIMES and path.is_file(), "仅支持本地 PDF、DOCX")
+    with path.open("rb") as stream:
+        data = stream.read(10 * 1024**2 + 1)
+    _require(0 < len(data) <= 10 * 1024**2, "附件过大或为空")
+    digest = sha256(data).hexdigest()
+    _require(spec.get("sha256") == digest, "附件摘要不匹配")
+    meta = dict(name=path.name, size=len(data), sha256=digest)
+    return meta, dict(name=path.name, mimeType=_MIMES[ext], buffer=data)
+
+
+def plan(profile, job, tailored, form):
+    """Map only explicit keys and recognized labels. Never invent a required value."""
+    allowed = {"channel", "url", "action", "account", "company", "city", "title", "code",
+               "job_code", "form", "submit", "fields", "files", "history"}
+    _require(isinstance(form, dict) and not form.keys() - allowed,
+             "请仅使用已定义的表单配置字段")
+    history = form.get("history", {})
+    _require(isinstance(history, dict) and not history.keys() - {
+        "url", "loaded", "count", "row", "title", "city", "job_code", "status", "reference"
+    }, "请核对历史记录配置")
+    for url in (form.get("url"), form.get("action"), history.get("url")):
+        if url is not None:
+            target_url(job, {"url": url})
+    fields, files = form["fields"], form.get("files", {})
+    _require(isinstance(fields, dict) and fields and isinstance(files, dict)
+             and not (fields.keys() & files.keys()), "需要独立的字段映射和附件映射")
+    values, documents, missing = {}, {}, []
+    for key, field in fields.items():
+        _require(isinstance(field, dict) and not field.keys() - {
+            "selector", "name", "source", "required", "max_length", "options"
+        }, "请核对字段映射")
+        value = _value(profile, field.get("source", _LABELS.get(key, key)), tailored)
+        if not value and not field.get("required", False):
+            continue
+        if (not value or len(value) > field.get("max_length", 10000)
+                or ("options" in field and value not in field["options"])):
+            missing.append(key)
+        else:
+            values[key] = value
+    for key, file in files.items():
+        _require(isinstance(file, dict) and not file.keys() - {
+            "selector", "name", "path", "sha256", "required"
+        }, "请核对附件配置")
+        if not file.get("path") and not file.get("required", True):
+            continue
+        try:
+            documents[key], _ = _document(file)
+        except (OSError, ValueError, KeyError, TypeError):
+            missing.append(key)
+    return dict(values=values, files=documents, missing=missing,
+                max_choices=profile.get("preferences", {}).get("max_choices", 1),
+                account=profile.get("email", ""), platform=_platform(job.get("url", "")))
+
+
+def _selectors(config, names):
+    selectors = [config.get(name) for name in names]
+    _require(all(isinstance(s, str) and s.strip() and ">>" not in s for s in selectors)
+             and len(set(selectors)) == len(selectors), "缺少明确且互不重复的 CSS 选择器")
+
+
+def validate_live(job, form, plan):
+    """Check an opt-in contract without opening a browser."""
+    origin = _origin(target_url(job, form))
+    history = form.get("history", {})
+    _require(_origin(history.get("url")) == origin == _origin(form.get("action")),
+             "回执页和提交接口须在官网同源")
+    _require(form.get("channel", "chromium") in {"chromium", "msedge"}, "浏览器通道不受支持")
+    _require(not plan["missing"] and plan["values"] and plan["account"]
+             and all(isinstance(job.get(k), str) and job[k].strip()
+                     for k in ("title", "company", "city")), "缺少完整申请资料或职位信息")
+    _require(isinstance(form.get("code"), str) and form["code"].strip(), "缺少官网职位编号")
+    _require(not job.get("job_code") or str(job["job_code"]) == form["code"],
+             "岗位来源记录与官网职位编号不一致")
+    _selectors(form, ("form", "submit", "company", "title", "city", "job_code", "account"))
+    _selectors(history, ("loaded", "count", "row", "title", "city", "job_code", "status", "reference"))
+    names = [spec.get("name") for spec in (form["fields"] | form.get("files", {})).values()]
+    _require(all(isinstance(n, str) and n.strip() for n in names) and len(set(names)) == len(names),
+             "真实表单必须逐项绑定唯一的 HTML name")
+    _selectors({k: field.get("selector") for k, field in
+                (form["fields"] | form.get("files", {})).items()},
+               form["fields"].keys() | form.get("files", {}).keys())
+
+
+def _one(scope, selector):
+    node = scope.locator("css=" + selector)
+    _require(node.count() == 1 and node.is_visible(), "页面元素缺失或不唯一")
+    return node
+
+
+def _text(scope, selector):
+    return _one(scope, selector).inner_text().strip()
+
+
+def _identity(page, url, job, form, plan, history=False):
+    _require(page.url == url and len(page.frames) == 1, "页面发生跳转或出现内嵌页面")
+    _require(not page.locator(
+        'input[type=password]:visible,input[autocomplete=one-time-code]:visible').count()
+        and not re.search(r"验证码|滑块验证|验证身份|人机验证|验证码登录|captcha|sign in to continue",
+                          page.locator("body").inner_text(), re.I), "请本人完成验证")
+    _require(_text(page, form["account"]).casefold() == plan["account"].casefold(),
+             "请核对登录账号")
+    _require(_text(page, form["company"]) == job["company"], "企业名称不一致")
+    if not history:
+        _require(_text(page, form["title"]) == job["title"]
+                 and _text(page, form["city"]) == job["city"]
+                 and _text(page, form["job_code"]) == form["code"], "官网岗位信息不一致")
+
+
+def _open(page, url, selector):
+    result = page.goto(url, wait_until="domcontentloaded")
+    _require(result and result.ok and page.url == url, "页面跳转或加载失败")
+    page.locator("css=" + selector).wait_for(state="visible")
+
+
+def _records(page, job, form, plan, before):
+    spec = form["history"]
+    _open(page, spec["url"], spec["loaded"])
+    _identity(page, spec["url"], job, form, plan, history=True)
+    rows = page.locator("css=" + spec["row"])
+    _require(_text(page, spec["count"]) == str(rows.count()), "官网记录未完整加载")
+    matches = []
+    for idx in range(rows.count()):
+        row = rows.nth(idx)
+        same_code = _text(row, spec["job_code"]) == form["code"]
+        same_role = (_text(row, spec["title"]) == job["title"]
+                     and _text(row, spec["city"]) == job["city"])
+        if same_role or same_code:
+            _require(not before, "已有相似投递记录，请人工核对")
+            _require(same_role and same_code and _text(row, spec["status"]) in _SUBMITTED,
+                     "投递记录信息不一致或状态待确认")
+            receipt = _text(row, spec["reference"])
+            _require(re.fullmatch(r"[A-Za-z0-9_-]{4,80}", receipt), "回执编号须人工核实")
+            matches.append(receipt)
+    if before:
+        _require(rows.count() < plan["max_choices"], "官网历史已达本人志愿上限")
+    else:
+        _require(len(matches) == 1, "缺少唯一官网回执")
+        return dict(verified=True, receipt=matches[0])
+
+
+def _check(callback):
+    _require(callable(callback), "缺少授权检查")
+    outcome = callback()
+    _require(outcome is None or outcome is True, "授权检查未通过")
+
+
+def _fill(page, job, form, plan, preflight=None, payload=None):
+    """Inspect the entire mapped form; without a callback, only read back."""
+    scope = _one(page, form["form"])
+    controls = scope.locator("input:not([type=hidden]):not([type=submit]),textarea,select")
+    fields = form["fields"] | form.get("files", {})
+    _require(controls.count() == len(fields), "控件数量改变，请重新核对表单")
+    _require(scope.evaluate("""form => form.tagName === 'FORM' && [...form.elements].every(
+        el => form.contains(el) && el.type !== 'hidden' && el.closest('form') === form)"""),
+        "存在未审阅的隐藏或外部控件")
+    seen = set()
+    for key, spec in fields.items():
+        _identity(page, target_url(job, form), job, form, plan)
+        node = _one(scope, spec["selector"])
+        _require(node.evaluate("""el => Boolean(el.name && el.form && el.form === el.closest('form')
+             && [...el.form.elements].filter(other => other.name === el.name).length === 1)"""),
+                 "表单控件名称缺失、重复或不属于目标表单")
+        index, kind, name = node.evaluate("""el => [[...el.form.elements].indexOf(el), el.type, el.name]""")
+        _require(name == spec["name"], "提交字段名已改变")
+        _require(index >= 0 and index not in seen and node.is_enabled(), "控件重复或不可用")
+        seen.add(index)
+        if preflight:
+            _check(preflight)
+        if key in form.get("files", {}):
+            _require(kind == "file", "附件控件已改变")
+            meta = plan["files"].get(key)
+            if meta and preflight:
+                current, upload = _document(spec)
+                _require(current == meta, "附件在预览后已改变")
+                _check(preflight)
+                node.set_input_files(upload)
+            actual = node.evaluate("el => [...el.files].map(f => [f.name, f.size])")
+            _require(actual == ([[meta["name"], meta["size"]]] if meta else []), "附件回读错误")
+            if meta:
+                digest = node.evaluate("""async el => {
+                    const bytes = await el.files[0].arrayBuffer();
+                    const hash = await crypto.subtle.digest('SHA-256', bytes);
+                    return [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2, '0')).join('');
+                }""")
+                _require(digest == meta["sha256"], "页面附件内容与预览不一致")
+            if payload is not None:
+                payload[name] = meta or dict(name="", sha256=sha256(b"").hexdigest(), size=0)
+        else:
+            _require(kind in {"textarea", "text", "email", "tel", "date", "month",
+                              "number", "select-one"}, "复杂控件须本人处理")
+            expected = plan["values"].get(key, "")
+            if preflight and expected:
+                if kind == "select-one":
+                    node.select_option(label=expected)
+                else:
+                    node.fill(expected)
+            actual = node.evaluate(
+                "el => el.options && el.value ? el.selectedOptions[0].label : el.value")
+            _require(actual == expected, "页面内容和预览不一致")
+            if payload is not None:
+                payload[name] = expected.replace("\r\n", "\n").replace("\n", "\r\n")
+        _require(node.evaluate("el => el.validity.valid"), "官网字段校验失败")
+    _require(scope.evaluate("el => el.tagName === 'FORM' && el.checkValidity()"),
+             "必填项或格式未通过官网校验")
+    return scope
+
+
+def _match_payload(req, expected):
+    """Check the bytes of the actual navigation before forwarding anything."""
+    content_type = req.headers.get("content-type", "")
+    raw = req.post_data_buffer
+    _require(expected and raw and len(raw) <= 32 * 1024**2, "无法验证提交数据")
+    items = []
+    if content_type == "application/x-www-form-urlencoded":
+        items = parse_qsl(raw.decode("ascii"), strict_parsing=True, errors="strict",
+                          keep_blank_values=True, max_num_fields=len(expected))
+    elif content_type.startswith("multipart/form-data;"):
+        encoded = b"Content-Type: " + content_type.encode("ascii") + b"\r\n\r\n" + raw
+        message = BytesParser(policy=mime_policy.default).parsebytes(encoded)
+        _require(message.is_multipart() and not message.defects, "无法读取提交表单")
+        for part in message.iter_parts():
+            _require(part.get_content_disposition() == "form-data"
+                     and not part.get("Content-Transfer-Encoding"), "不支持此表单编码")
+            name = part.get_param("name", header="content-disposition")
+            data = part.get_payload(decode=True)
+            filename = part.get_filename()
+            value = (data.decode("utf-8") if filename is None else
+                     dict(name=filename, sha256=sha256(data).hexdigest(), size=len(data)))
+            items.append((name, value))
+    _require(len(items) == len(expected) and dict(items) == expected, "提交内容与预览不一致")
+
+
+class _Policy:
+    """Limit browser traffic to one host and one explicitly armed POST."""
+    def __init__(self, url, login_action=None):
+        self.host, self.login_action, self.post = _origin(url), login_action, None
+        if login_action is not None:
+            _require(_origin(login_action) == self.host, "登录接口必须与登录页同源")
+        self.form_frame = self.history_frame = self.history_url = None
+        self.payload = {}
+
+    def seal(self, page, history, url):
+        # Before entering personal data, block beacons, page redirects, autosaves
+        # and same-site GETs carrying form data. Only static history can reload.
+        self.form_frame, self.history_frame = page.main_frame, history.main_frame
+        self.history_url = urlsplit(url)._replace(fragment="").geturl()
+
+    def __call__(self, route):
+        req = route.request
+        try:
+            _require(_origin(req.url) == self.host, "禁止跨域")
+            if self.form_frame is not None:
+                _require(req.is_navigation_request(), "拒绝表单后台请求")
+                if req.method == "GET":
+                    _require(req.frame == self.history_frame and req.url == self.history_url,
+                             "仅允许重新核对历史")
+                else:
+                    _require(req.method == "POST" and req.frame == self.form_frame
+                             and req.url == self.post, "未授权提交请求")
+                    self.post = None
+                    _match_payload(req, self.payload)
+            elif req.method not in ("GET", "HEAD"):
+                _require(req.method == "POST" and req.url == self.login_action, "未授权写入")
+                self.login_action = None
+            response = route.fetch(max_redirects=0, timeout=15000)
+            _require(not (300 <= response.status < 400), "不自动跟随重定向")
+            route.fulfill(response=response)
+        except Exception:
+            route.abort()
+
+
+@contextmanager
+def _browser(url, user_dir, channel, login_action=None):
+    _require(channel in ("chromium", "msedge"), "不支持该浏览器")
+    policy = _Policy(url, login_action)
+    folder = Path(user_dir) / sha256(policy.host.encode()).hexdigest()
+    marker = folder / ".campus-apply"
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    _require(not folder.is_symlink() and folder.resolve().parent == Path(user_dir)
+             and not marker.is_symlink(), "浏览器目录不能是链接")
+    if not marker.is_file():
+        _require(not any(folder.iterdir()), "请使用独立、空白的浏览器目录")
+        marker.touch(mode=0o600, exist_ok=False)
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise ValueError("请安装 Playwright 和对应浏览器") from None
+    with sync_playwright() as engine:
+        ctx = engine.chromium.launch_persistent_context(
+            str(folder), headless=False, channel=channel, service_workers="block",
+            accept_downloads=False)
+        try:
+            ctx.set_default_timeout(12000)
+            ctx.route("**/*", policy)
+            ctx.route_web_socket("**/*", lambda socket: socket.close())
+            yield ctx, policy
+        finally:
+            ctx.close()
+
+
+def login(url, user_dir, channel="chromium", *, action):
+    """For the user to sign in manually. No credential reads or mailbox access."""
+    _require(_origin(url) == _origin(action), "登录接口必须与登录页同源")
+    with _browser(url, user_dir, channel, login_action=action) as (ctx, _):
+        page = ctx.new_page()
+        page.goto(url, wait_until="domcontentloaded")
+        input("请仅在浏览器中本人登录并验证账号，不要投递。完成后在此按回车关闭。")
+
+
+def verify(job, form, plan, user_dir):
+    """Read history only. Never click Submit or fill fields."""
+    validate_live(job, form, plan)
+    try:
+        with _browser(target_url(job, form), user_dir, form.get("channel", "chromium")) as (ctx, _):
+            return _records(ctx.new_page(), job, form, plan, before=False)
+    except Exception:
+        return dict(verified=False, receipt="")
+
+
+def _button(scope, form):
+    if form.get("files"):
+        _require(scope.evaluate("el => el.enctype === 'multipart/form-data'"),
+                 "官网表单未启用附件传输")
+    button = _one(scope, form["submit"])
+    _require(button.inner_text().strip() in {"提交申请", "确认投递", "正式提交",
+                                             "Submit application", "Submit Application"}
+             and button.is_enabled(), "请核对提交按钮")
+    _require(button.evaluate("""(el, url) => el.tagName === 'BUTTON' && el.type === 'submit'
+        && !el.name && el.form === el.closest('form')
+        && el.form.action === url && el.form.method === 'post'
+        && !el.hasAttribute('formaction') && !el.hasAttribute('formmethod') && !el.hasAttribute('formenctype')
+        && !el.formNoValidate && !el.form.noValidate""", form["action"]), "提交接口发生变化")
+    return button
+
+
+def live(job, form, plan, user_dir, guard, preflight=None):
+    """After preview and an outer grant, review in person and submit at most once."""
+    validate_live(job, form, plan)
+    _require(callable(guard), "需要提交保护回调")
+    _check(preflight)
+    url = target_url(job, form)
+    with _browser(url, user_dir, form.get("channel", "chromium")) as (ctx, policy):
+        history, page = ctx.new_page(), ctx.new_page()
+        _records(history, job, form, plan, before=True)
+        _open(page, url, form["form"])
+        policy.seal(page, history, form["history"]["url"])
+        scope = _fill(page, job, form, plan, preflight)
+        _button(scope, form).click(trial=True)
+        page.bring_to_front()
+        _require(input("核对官网账号、岗位、附件和所有字段。确认提交请输入 APPLY：") == "APPLY",
+                 "未确认提交")
+        _check(preflight)
+        _records(history, job, form, plan, before=True)
+        scope = _fill(page, job, form, plan, payload=policy.payload)
+        button = _button(scope, form)
+        _identity(page, url, job, form, plan)
+        # The caller atomically persists a verification-only state before arming.
+        _check(guard)
+        try:
+            policy.post = form["action"]
+            with page.expect_response(
+                    lambda r: r.url == form["action"] and r.request.method == "POST"):
+                button.click()
+            policy.post = None
+            return _records(history, job, form, plan, before=False)
+        except Exception:
+            # Never infer success from a click, response code or a success toast.
+            return dict(verified=False, receipt="")

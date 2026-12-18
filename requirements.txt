@@ -1,0 +1,5 @@
+# Optional features. The offline demo, TXT and DOCX workflow use the standard library.
+pypdf>=5,<8
+playwright>=1.50,<2
+# For the Codex skill-creator validator and metadata tests
+PyYAML>=6.0.2,<7

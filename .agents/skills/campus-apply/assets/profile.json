@@ -1,0 +1,75 @@
+{
+  "name": "演示同学",
+  "phone": "00000000000",
+  "email": "demo@example.invalid",
+  "degree": "本科",
+  "major": "计算机科学与技术",
+  "graduation_year": 2027,
+  "english": "CET-4",
+  "gpa": "3.4/4.0",
+  "education": [
+    {
+      "school": "虚构示例大学",
+      "degree": "本科",
+      "major": "计算机科学与技术",
+      "start": "2023-09",
+      "end": "2027-06",
+      "gpa": "3.4/4.0"
+    }
+  ],
+  "projects": [
+    {
+      "name": "校园图书馆看板",
+      "role": "数据分析",
+      "start": "2025-09",
+      "end": "2025-12",
+      "description": "用 SQL 汇总模拟借阅记录，绘制各时段借阅量变化图。"
+    },
+    {
+      "name": "课程提醒工具",
+      "role": "前端开发",
+      "start": "2025-03",
+      "end": "2025-06",
+      "description": "用 JavaScript 开发课表筛选页面，补充键盘操作支持。"
+    }
+  ],
+  "internships": [
+    {
+      "company": "虚构样例软件实验室",
+      "role": "数据实习生",
+      "start": "2026-07",
+      "end": "2026-08",
+      "description": "用 Python 编写数据清洗脚本，核对重复记录并整理异常清单。"
+    }
+  ],
+  "awards": [
+    "虚构示例大学课程设计展示奖"
+  ],
+  "skills": [
+    "SQL",
+    "Python",
+    "JavaScript"
+  ],
+  "certificates": [
+    "虚构示例大学数据可视化课程结业证书"
+  ],
+  "preferences": {
+    "cities": [
+      "上海"
+    ],
+    "industries": [
+      "软件"
+    ],
+    "roles": [
+      "数据分析"
+    ],
+    "company_types": [],
+    "locations": [],
+    "salary": null,
+    "travel": null,
+    "max_choices": 2,
+    "exclude": [
+      "外包"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "姓名": {"selector": "[name=name]", "required": true, "max_length": 60},
+    "邮箱": {"selector": "[name=email]", "required": true},
+    "联系电话": {"selector": "[name=phone]", "required": true},
+    "专业": {"selector": "[name=major]", "required": true},
+    "毕业年份": {"selector": "[name=year]", "required": true},
+    "个人介绍": {"selector": "[name=introduction]", "source": "tailored", "required": true, "max_length": 500}
+  }
+}

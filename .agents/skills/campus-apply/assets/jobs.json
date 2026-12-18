@@ -1,0 +1,40 @@
+[
+  {
+    "company": "星屿示例软件",
+    "title": "数据分析",
+    "city": "上海",
+    "url": "https://careers.example.org/jobs/demo-data",
+    "platform": "官网",
+    "job_code": "DEMO-DATA",
+    "industry": "软件",
+    "company_type": "民营",
+    "jd": "使用 Python 和 SQL 整理业务数据，制作可视化报表，跟踪指标变化。面向 2027 届计算机科学与技术专业本科及以上毕业生，要求 CET-4，CET-6 优先。",
+    "requirements": {
+      "min_degree": "本科",
+      "graduation_years": [2027],
+      "majors": ["计算机科学与技术"],
+      "english": "CET-4"
+    },
+    "preferred": {"english": "CET-6"},
+    "optional": ["有社团经验可在面试时介绍"]
+  },
+  {
+    "company": "苔原示例实验室",
+    "title": "算法研究",
+    "city": "上海",
+    "platform": "锦鲤求职",
+    "url": "https://labs.example.org/jobs/demo-research",
+    "industry": "软件",
+    "jd": "机器学习算法研究，要求硕士及以上学历。",
+    "requirements": {"min_degree": "硕士"}
+  },
+  {
+    "company": "云杉示例工作室",
+    "title": "产品分析",
+    "city": "上海",
+    "platform": "Offer派",
+    "url": "https://studio.example.org/jobs/demo-product",
+    "industry": "软件",
+    "jd": "用户调研与产品分析。完整条件待从官网核实。"
+  }
+]

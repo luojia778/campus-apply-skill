@@ -1,0 +1,27 @@
+{
+  "name": "",
+  "phone": "",
+  "email": "",
+  "degree": "",
+  "major": "",
+  "graduation_year": null,
+  "english": "",
+  "gpa": "",
+  "education": [],
+  "projects": [],
+  "internships": [],
+  "awards": [],
+  "skills": [],
+  "certificates": [],
+  "preferences": {
+    "cities": [],
+    "industries": [],
+    "roles": [],
+    "company_types": [],
+    "locations": [],
+    "salary": null,
+    "travel": null,
+    "max_choices": 1,
+    "exclude": []
+  }
+}
