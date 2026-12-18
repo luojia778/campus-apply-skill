@@ -131,6 +131,16 @@ class TestResume(unittest.TestCase):
         self.assertFalse(draft["degree"])
         self.assertTrue(resume.validate(draft))
 
+    def test_ignore_family_and_reference_contacts(self):
+        path = self.root / "synthetic.txt"
+        path.write_text("姓名：虚构同学\n家庭信息\n姓名：家人样例\n邮箱：other@example.invalid\n"
+                        "教育经历\n示例学校 | 本科 | 软件工程\n"
+                        "推荐人\n邮箱：referee@example.invalid\n电话：00000\n", encoding="utf-8")
+        data = resume.parse(path)
+        self.assertEqual(data["name"], "虚构同学")
+        self.assertEqual(data["major"], "软件工程")
+        self.assertFalse(data["email"] or data["phone"])
+
     def test_bad_fields(self):
         self.assertFalse(resume.validate(self.example))
         for patch in (

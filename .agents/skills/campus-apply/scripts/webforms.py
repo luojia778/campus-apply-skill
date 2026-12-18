@@ -1,9 +1,10 @@
-"""Offline form plans and a conservative, opt-in single-page Playwright adapter."""
+"""Offline plans, isolated browser policy and opt-in form adapters."""
 
 from contextlib import contextmanager
 from email import policy as mime_policy
 from email.parser import BytesParser
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -20,6 +21,11 @@ _SOURCES = set(_LABELS.values()) | {"gpa", "education", "internships", "projects
 _MIMES = {".pdf": "application/pdf",
           ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 _SUBMITTED = {"已投递", "投递成功", "已提交", "已完成的投递", "Submitted", "Application received"}
+
+# Only public scripts, styles and fonts. These hosts never receive a portal session.
+_CDN = {"beisen": {"acdn.bstatics.com"},
+        "moka": {"static-ats.mokahr.com"},
+        "feishu": {"lf-package-cn.feishucdn.com", "lf3-cdn-tos.bytescm.com"}}
 
 
 def _require(test, reason):
@@ -49,7 +55,7 @@ def target_url(job, form):
 
 def _platform(url):
     host = urlsplit(url).hostname or ""
-    for suffix, name in (("zhiye.com", "beisen"), ("beisen.com", "beisen"),
+    for suffix, name in (("zhiye.com", "beisen"), ("beisen.com", "beisen"), ("beisen.cn", "beisen"),
                          ("mokahr.com", "moka"), ("jobs.feishu.cn", "feishu")):
         if host == suffix or host.endswith("." + suffix):
             return name
@@ -93,6 +99,9 @@ def _document(spec):
 
 def plan(profile, job, tailored, form):
     """Map only explicit keys and recognized labels. Never invent a required value."""
+    if isinstance(form, dict) and "adapter" in form:
+        import portals
+        return portals.plan(profile, job, tailored, form)
     allowed = {"channel", "url", "action", "account", "company", "city", "title", "code",
                "job_code", "form", "submit", "fields", "files", "history"}
     _require(isinstance(form, dict) and not form.keys() - allowed,
@@ -115,7 +124,7 @@ def plan(profile, job, tailored, form):
         value = _value(profile, field.get("source", _LABELS.get(key, key)), tailored)
         if not value and not field.get("required", False):
             continue
-        if (not value or len(value) > field.get("max_length", 10000)
+        if (not value or len(value.encode("utf-16-le")) // 2 > field.get("max_length", 10000)
                 or ("options" in field and value not in field["options"])):
             missing.append(key)
         else:
@@ -143,11 +152,14 @@ def _selectors(config, names):
 
 def validate_live(job, form, plan):
     """Check an opt-in contract without opening a browser."""
+    if "adapter" in form:
+        import portals
+        return portals.validate(job, form, plan, "apply")
     origin = _origin(target_url(job, form))
     history = form.get("history", {})
     _require(_origin(history.get("url")) == origin == _origin(form.get("action")),
              "回执页和提交接口须在官网同源")
-    _require(form.get("channel", "chromium") in {"chromium", "msedge"}, "浏览器通道不受支持")
+    _require(form.get("channel", "chromium") in {"chromium", "msedge", "chrome"}, "浏览器通道不受支持")
     _require(not plan["missing"] and plan["values"] and plan["account"]
              and all(isinstance(job.get(k), str) and job[k].strip()
                      for k in ("title", "company", "city")), "缺少完整申请资料或职位信息")
@@ -227,6 +239,14 @@ def _check(callback):
     _require(outcome is None or outcome is True, "授权检查未通过")
 
 
+def _confirm(confirm, mode="apply"):
+    word = "APPLY" if mode == "apply" else "SAVE"
+    action = "投递" if mode == "apply" else "保存个人中心简历"
+    accepted = (confirm() if confirm is not None else
+                input(f"核对官网账号、企业、岗位和全部内容。本人确认{action}请输入 {word}：") == word)
+    _require(accepted is True, "未确认操作")
+
+
 def _fill(page, job, form, plan, preflight=None, payload=None):
     """Inspect the entire mapped form; without a callback, only read back."""
     scope = _one(page, form["form"])
@@ -297,6 +317,15 @@ def _match_payload(req, expected):
     if content_type == "application/x-www-form-urlencoded":
         items = parse_qsl(raw.decode("ascii"), strict_parsing=True, errors="strict",
                           keep_blank_values=True, max_num_fields=len(expected))
+    elif content_type.partition(";")[0].strip() == "application/json":
+        def unique(pairs):
+            _require(len(dict(pairs)) == len(pairs), "重复的提交字段")
+            return dict(pairs)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        _require(isinstance(data, dict) and all(isinstance(v, str) for v in data.values()),
+                 "仅支持已核对的扁平文本对象")
+        items = list(data.items())
+        expected = {k: v.replace("\r\n", "\n") for k, v in expected.items()}
     elif content_type.startswith("multipart/form-data;"):
         encoded = b"Content-Type: " + content_type.encode("ascii") + b"\r\n\r\n" + raw
         message = BytesParser(policy=mime_policy.default).parsebytes(encoded)
@@ -319,8 +348,82 @@ class _Policy:
         self.host, self.login_action, self.post = _origin(url), login_action, None
         if login_action is not None:
             _require(_origin(login_action) == self.host, "登录接口必须与登录页同源")
+            self._auth_path(login_action)
         self.form_frame = self.history_frame = self.history_url = None
         self.payload = {}
+        self.documents = None
+        self.reads = set()
+        self.assets = set()
+        self.detect_assets = self.spa = self.manual = False
+        self.paused = self.interrupted = False
+        self.auth_calls = set()
+        self.external = _CDN.get(_platform(url), set())
+        self.requests = None
+
+    def _static(self, route, host):
+        req = route.request
+        parts = urlsplit(req.url)
+        _require(self.requests and host in self.external and self.documents is not None and
+                 req.method == "GET" and not req.is_navigation_request()
+                 and req.resource_type in {"script", "stylesheet", "font"}
+                 and not parts.fragment and re.fullmatch(r"(?:[vt]=[a-zA-Z0-9._-]{1,32})?", parts.query)
+                 and re.fullmatch(r"/[a-zA-Z0-9_./@+-]{1,500}\.(?:m?js|css|woff2?|ttf)", parts.path, re.I)
+                 and ".." not in parts.path, "超出静态资源范围")
+        _require(self.form_frame is None or req.frame == self.history_frame, "填表后禁止外部资源")
+        address = sha256(req.url.encode()).hexdigest()
+        _require(self.detect_assets and len(self.assets) <= 298 or address in self.assets, "资源未预览")
+        # No cookies, referrer, request headers or redirects from the logged-in context.
+        client = self.requests.new_context()
+        try:
+            response = client.get(req.url, max_redirects=0, timeout=15000)
+            _require(response.status == 200, "静态资源未就绪")
+            kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+            types = {"script": {"text/javascript", "application/javascript", "application/x-javascript"},
+                     "stylesheet": {"text/css"}, "font": {"font/woff", "font/woff2", "font/ttf"}}
+            _require(kind in types[req.resource_type], "资源类型未获准")
+            data = response.body()
+            _require(0 < len(data) <= 12 * 1024**2, "静态资源无效")
+            bound = sha256(address.encode() + data).hexdigest()
+            if self.detect_assets:
+                self.assets.update((address, bound))
+            _require(bound in self.assets, "静态资源版本已变化")
+            route.fulfill(body=data, status=200, content_type=kind,
+                          headers={"access-control-allow-origin": "*", "x-content-type-options": "nosniff"})
+        finally:
+            client.dispose()
+
+    def restrict(self, documents, reads=(), assets=(), discover=False):
+        self.documents = {urlsplit(u)._replace(fragment="").geturl() for u in documents}
+        self.reads, self.assets, self.detect_assets = set(reads), set(assets), discover
+
+    def _read(self, req):
+        if req.is_navigation_request():
+            return req.url in self.documents
+        if req.url in self.reads:
+            return True
+        if req.resource_type in {"script", "stylesheet", "image", "font"} and re.search(
+            r"\.(?:m?js|css|jpe?g|svg|webp|png|ico|woff2?|ttf)$", urlsplit(req.url).path, re.I
+        ):
+            digest = sha256(req.url.encode()).hexdigest()
+            if self.detect_assets and len(self.assets) < 300:
+                self.assets.add(digest)
+            return digest in self.assets
+        return False
+
+    @staticmethod
+    def _auth_path(url):
+        parts = urlsplit(url)
+        path = parts.path.casefold()
+        _require(not parts.query and not parts.fragment and re.fullmatch(
+            r"/(?:(?:api|auth|user|account|passport|v\d+)/)*(?:login|sign[-_]?in|"
+            r"send[-_]?code|verify[-_]?code|captcha|sms[-_]?login|email[-_]?login)/?", path),
+            "登录请求超出本人操作范围")
+        return path
+
+    def _manual_auth(self, req):
+        path = self._auth_path(req.url)
+        _require(path not in self.auth_calls and len(self.auth_calls) < 4, "登录请求超过次数")
+        self.auth_calls.add(path)
 
     def seal(self, page, history, url):
         # Before entering personal data, block beacons, page redirects, autosaves
@@ -331,17 +434,29 @@ class _Policy:
     def __call__(self, route):
         req = route.request
         try:
-            _require(_origin(req.url) == self.host, "禁止跨域")
+            if self.paused:
+                self.interrupted = True
+                return route.abort()
+            host = _origin(req.url)
+            if host != self.host:
+                return self._static(route, host)
             if self.form_frame is not None:
-                _require(req.is_navigation_request(), "拒绝表单后台请求")
                 if req.method == "GET":
-                    _require(req.frame == self.history_frame and req.url == self.history_url,
+                    allowed = (req.is_navigation_request() and req.url == self.history_url
+                               or self.documents is not None and not req.is_navigation_request()
+                               and self._read(req))
+                    _require(req.frame == self.history_frame and allowed,
                              "仅允许重新核对历史")
                 else:
                     _require(req.method == "POST" and req.frame == self.form_frame
+                             and (req.is_navigation_request() or self.spa and req.resource_type in {"xhr", "fetch"})
                              and req.url == self.post, "未授权提交请求")
                     self.post = None
                     _match_payload(req, self.payload)
+            elif self.manual and req.method == "POST":
+                self._manual_auth(req)
+            elif self.documents is not None:
+                _require(req.method == "GET" and self._read(req), "未授权的站点请求")
             elif req.method not in ("GET", "HEAD"):
                 _require(req.method == "POST" and req.url == self.login_action, "未授权写入")
                 self.login_action = None
@@ -354,9 +469,9 @@ class _Policy:
 
 @contextmanager
 def _browser(url, user_dir, channel, login_action=None):
-    _require(channel in ("chromium", "msedge"), "不支持该浏览器")
+    _require(channel in ("chromium", "msedge", "chrome"), "不支持该浏览器")
     policy = _Policy(url, login_action)
-    folder = Path(user_dir) / sha256(policy.host.encode()).hexdigest()
+    folder = Path(user_dir) / sha256((policy.host + ":" + channel).encode()).hexdigest()
     marker = folder / ".campus-apply"
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
     _require(not folder.is_symlink() and folder.resolve().parent == Path(user_dir)
@@ -369,6 +484,7 @@ def _browser(url, user_dir, channel, login_action=None):
     except ImportError:
         raise ValueError("请安装 Playwright 和对应浏览器") from None
     with sync_playwright() as engine:
+        policy.requests = engine.request
         ctx = engine.chromium.launch_persistent_context(
             str(folder), headless=False, channel=channel, service_workers="block",
             accept_downloads=False)
@@ -390,8 +506,45 @@ def login(url, user_dir, channel="chromium", *, action):
         input("请仅在浏览器中本人登录并验证账号，不要投递。完成后在此按回车关闭。")
 
 
+def manual_login(url, user_dir, channel="chromium"):
+    """No password capture. Only conventional same-origin authentication routes."""
+    with _browser(url, user_dir, channel) as (ctx, policy):
+        policy.manual = True
+        policy.restrict([url], discover=True)
+        page = ctx.new_page()
+        page.goto(url, wait_until="domcontentloaded")
+        if not page.is_closed():
+            page.wait_for_event("close", timeout=300000)
+
+
+def discover(job, profile, user_dir, *, url=None, history_url=None, action=None,
+             channel="chromium", mode="apply", reads=(), attachment=None):
+    import portals
+    return portals.discover(job, profile, user_dir, url=url, history_url=history_url,
+                            action=action, channel=channel, mode=mode, reads=reads,
+                            attachment=attachment)
+
+
+def validate_center(job, form, plan):
+    import portals
+    return portals.validate(job, form, plan, "center")
+
+
+def save_center(job, form, plan, user_dir, guard, preflight=None, confirm=None):
+    import portals
+    return portals.execute(job, form, plan, user_dir, guard, preflight, confirm, "center")
+
+
+def verify_center(job, form, plan, user_dir):
+    import portals
+    return portals.verify(job, form, plan, user_dir, "center")
+
+
 def verify(job, form, plan, user_dir):
     """Read history only. Never click Submit or fill fields."""
+    if "adapter" in form:
+        import portals
+        return portals.verify(job, form, plan, user_dir, "apply")
     validate_live(job, form, plan)
     try:
         with _browser(target_url(job, form), user_dir, form.get("channel", "chromium")) as (ctx, _):
@@ -416,8 +569,11 @@ def _button(scope, form):
     return button
 
 
-def live(job, form, plan, user_dir, guard, preflight=None):
+def live(job, form, plan, user_dir, guard, preflight=None, confirm=None):
     """After preview and an outer grant, review in person and submit at most once."""
+    if "adapter" in form:
+        import portals
+        return portals.execute(job, form, plan, user_dir, guard, preflight, confirm, "apply")
     validate_live(job, form, plan)
     _require(callable(guard), "需要提交保护回调")
     _check(preflight)
@@ -430,8 +586,7 @@ def live(job, form, plan, user_dir, guard, preflight=None):
         scope = _fill(page, job, form, plan, preflight)
         _button(scope, form).click(trial=True)
         page.bring_to_front()
-        _require(input("核对官网账号、岗位、附件和所有字段。确认提交请输入 APPLY：") == "APPLY",
-                 "未确认提交")
+        _confirm(confirm)
         _check(preflight)
         _records(history, job, form, plan, before=True)
         scope = _fill(page, job, form, plan, payload=policy.payload)
@@ -443,7 +598,7 @@ def live(job, form, plan, user_dir, guard, preflight=None):
             policy.post = form["action"]
             with page.expect_response(
                     lambda r: r.url == form["action"] and r.request.method == "POST"):
-                button.click()
+                button.click(timeout=1500)
             policy.post = None
             return _records(history, job, form, plan, before=False)
         except Exception:

@@ -88,7 +88,8 @@ def _clean(item):
         raise ValueError("岗位须为对象")
     out = {}
     for field in ("company", "title", "city", "url", "platform", "jd", "industry",
-                  "location", "company_type", "published", "deadline", "source_url", "job_code"):
+                  "location", "company_type", "published", "deadline", "source_url", "job_code",
+                  "major", "degree", "cohort", "category", "updated_label"):
         val = item.get(field, "")
         if not isinstance(val, str) or len(val) > (32000 if field == "jd" else 2048):
             raise ValueError("岗位文本字段格式错误")
@@ -98,6 +99,10 @@ def _clean(item):
     if "source_url" in out:
         _url(out["source_url"])
     out["platform"] = out["platform"] or _platform(host) or "导入"
+    if item.get("listing_only") is True:
+        if not _platform(host) or not out["title"]:
+            raise ValueError("列表线索需要聚合站来源和岗位名")
+        out["listing_only"] = True
     for field in ("published", "deadline"):
         if field in out:
             date.fromisoformat(out[field])
@@ -115,9 +120,20 @@ def _keys(job):
             _norm(job.get("job_code", "")))
 
 
-def _store(db, job):
+def card_key(job):
+    """A dynamic card may have neither a detail link nor an employer code."""
+    platform = _platform(_url(job["url"]).hostname)
+    return "card:" + hashlib.sha256(_json([platform, *_keys(job)[:3]]).encode()).hexdigest()
+
+
+def _store(db, job, *, binding=None):
     company, title, city, code = _keys(job)
-    links = {_link_key(job[k]) for k in ("url", "source_url") if k in job}
+    if job.get("listing_only"):
+        links = {card_key(job)}
+    else:
+        links = {_link_key(job[k]) for k in ("url", "source_url") if k in job}
+        if _platform(_url(job["url"]).hostname) and title and company:
+            links.add(card_key(job))
     matches = {r[0] for link in links for r in db.execute(
         "SELECT job_id FROM job_links WHERE link=?", (link,))}
     if company and code:
@@ -128,6 +144,10 @@ def _store(db, job):
         matches.update(r[0] for r in db.execute(
             """SELECT id FROM jobs WHERE company_key=? AND title_key=? AND city_key=?
                AND (code='' OR ?='' OR code=?)""", (company, title, city, code, code)))
+    if binding is not None:
+        # A requested binding is an additional claim, never an override of a
+        # different record found by employer URL, official code or exact title.
+        matches.add(binding)
     if len(matches) > 1:
         raise ValueError("多个候选岗位，须人工核对")
     origin = {"platform": job["platform"], "url": job.get("source_url", job["url"])}
@@ -142,9 +162,12 @@ def _store(db, job):
         if origin not in origins:
             origins = origins + [origin]
         # Keep a resolved employer URL when a later refresh sees a listing stub.
-        if _link_key(job["url"]) == _link_key(old["url"]) or (
+        resolved = old.get("listing_only") and not job.get("listing_only")
+        if resolved or _link_key(job["url"]) == _link_key(old["url"]) or (
                 _platform(_url(old["url"]).hostname) and not _platform(_url(job["url"]).hostname)):
             result = {**old, **{k: v for k, v in job.items() if v != ""}}
+            if resolved:
+                result.pop("listing_only", None)
             changed = any(old.get(field) != result.get(field)
                           for field in ("jd", "title", "city", "job_code", "url"))
             if changed and "requirements" not in job:
@@ -189,10 +212,57 @@ def ingest(db, jobs):
     return dict(stats, ids=list(seen))
 
 
+def resolve_listing(db, jid, item):
+    """Bind a reviewed employer posting to one card lacking a unique link.
+
+    The caller checks the observation and holds an immediate transaction.
+    Retain the original card key so a later list refresh cannot create a copy.
+    """
+    stats = _stats()
+    try:
+        old, target = get(db, jid), _clean(item)
+        if (not old.get("listing_only") or target.get("listing_only") or
+                target.get("source_url") or _platform(_url(target["url"]).hostname)):
+            raise ValueError("只接受无独立链接的线索与雇主详情")
+        prior_company, prior_title, _, prior_code = _keys(old)
+        company, title, city, code = _keys(target)
+        if (not company or not title or (company, title) != (prior_company, prior_title)
+                or (prior_code and prior_code != code)):
+            raise ValueError("主体、岗位名或已有编号不一致")
+        separator = r"[,，、/／;；|]"
+        if not city or re.search(separator, target["city"]):
+            raise ValueError("须核对单个城市")
+        if old["city"]:
+            options = [_norm(c).removesuffix("市") for c in re.split(separator, old["city"])]
+            if options.count(city) != 1:
+                raise ValueError("工作城市冲突或存在歧义")
+        kind, matched = _store(db, target, binding=int(jid))
+    except (ValueError, TypeError):
+        stats["invalid"] = 1
+        return dict(stats, ids=[])
+    stats[kind] = 1
+    return dict(stats, ids=[matched])
+
+
 def _degree(name):
+    name = {"bachelor": "本科", "bachelor's": "本科", "master": "硕士", "master's": "硕士",
+            "phd": "博士", "ph.d.": "博士"}.get(str(name).strip().casefold(), name)
     name = {"专科": "大专", "学士": "本科", "硕士研究生": "硕士",
             "博士研究生": "博士"}.get(str(name), name)
     return DEGREES.index(name) if name in DEGREES else None
+
+
+def excluded_text(value, wanted, suffix=""):
+    """Explicit negation around a user-supplied term overrides keyword matches."""
+    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value)).casefold()
+    term = re.escape(re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(wanted))).casefold())
+    if not term:
+        return False
+    prefix = r"(?:非|除去|不含|不接受|不招(?:收|聘)?|不面向|不包括|排除|不考虑|不开放|禁止)"
+    postfix = r"(?:除外|以外|不接受|不可投|不招收|不在范围|不考虑|不适用)"
+    return bool(re.search(prefix + r"[:(]*(?:[\w+]{1,20}、){0,8}" + term, value) or
+                re.search(term + suffix + r"(?:、[\w+]{1,20}){0,8}" + postfix, value) or
+                re.search(r"除(?:了)?[:(]*" + term + suffix + r"(?:外|的|[)以])", value))
 
 
 def _condition(profile, field, target):
@@ -209,7 +279,11 @@ def _condition(profile, field, target):
         major = profile.get("major")
         if major and isinstance(target, list) and target and all(
                 isinstance(m, str) and _norm(m) for m in target):
-            return _norm(major) in {_norm(m) for m in target}
+            if _norm(major) in {_norm(m) for m in target}:
+                return True
+            if any(re.search("相关|大类|类$|方向|除外|不限|相近", m) for m in target):
+                return None
+            return False
     if field == "english":
         need = _norm(target)
         actual = _norm(profile.get("english") or "")
@@ -241,6 +315,11 @@ def screen(profile, job):
     except ValueError:
         review.append("核实岗位链接")
     requirements = job.get("requirements")
+    # A manually structured requirement must not silently override contradictory public text.
+    for field, suffix in (("major", "(?:专业|方向|类)?"), ("degree", "(?:学历)?"),
+                          ("graduation_year", "(?:届|年)(?:毕业生?)?")):
+        if profile.get(field) and excluded_text(job.get("jd", ""), profile[field], suffix):
+            review.append("核对公告中的排除条件 " + field)
     if not isinstance(requirements, dict):
         review.append("从官网核实硬性条件")
     else:
@@ -282,7 +361,8 @@ def _matches(job, filters):
             values = target if isinstance(target, list) else [target]
             text = job.get(field, "") if field != "keyword" else " ".join(
                 job[k] for k in ("company", "title", "jd"))
-            if not any(_norm(word) in _norm(text) for word in values):
+            if not any(_norm(word) in _norm(text) and not excluded_text(
+                    text, word, "市?" if field == "city" else "") for word in values):
                 return False
         elif field == "published_since":
             if not job.get("published") or date.fromisoformat(
@@ -374,10 +454,12 @@ class _DirectOnly(HTTPRedirectHandler):
 
 def _read(url):
     host = _url(url).hostname
+    if _platform(host) == "锦鲤求职":
+        raise ValueError("该来源仅支持本人合法取得的数据文件或公开索引")
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError("仅允许公开网络源")
-    request = Request(url, headers={"User-Agent": "CampusApply/0.1 (public job search)"})
+    request = Request(url, headers={"User-Agent": "CampusApply/0.2 (public job search)"})
     with build_opener(_DirectOnly()).open(request, timeout=12) as response:
         payload = response.read(2_000_001)
         if len(payload) > 2_000_000:
@@ -439,7 +521,9 @@ def search(db, source, pages=1, *, checkpoint=None):
     if "url" in source:
         if not isinstance(source["url"], str):
             raise ValueError("url 必须为字符串")
-        _url(source["url"].replace("{page}", "1"))
+        host = _url(source["url"].replace("{page}", "1")).hostname
+        if _platform(host) == "锦鲤求职":
+            raise ValueError("锦鲤求职请使用公开索引或本人合法取得的结果文件")
     key = hashlib.sha256(_json({k: v for k, v in source.items() if k != "reset"}).encode()).hexdigest()
     saved = db.execute("SELECT page,last_digest FROM search_cursors WHERE source=?", (key,)).fetchone()
     n, prev = saved if saved and not source.get("reset") else (1, None)
@@ -461,6 +545,10 @@ def search(db, source, pages=1, *, checkpoint=None):
                 if not _matches(job, filters):
                     stats["filtered"] += 1
                     continue
+                if "url" in source:
+                    # A network feed is never the person who reviewed employer facts.
+                    for key_to_drop in ("requirements", "source_url", "preferred", "optional"):
+                        job.pop(key_to_drop, None)
                 kind, jid = _store(db, job)
             except (ValueError, TypeError, AttributeError):
                 stats["invalid"] += 1

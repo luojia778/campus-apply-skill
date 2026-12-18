@@ -1,4 +1,4 @@
 interface:
   display_name: "AI 校招自动投递助手"
-  short_description: "管理校招资料，按资格筛选岗位，预演填表并核验投递回执"
-  default_prompt: "使用 $campus-apply 帮我整理求职资料，筛选校招岗位并先离线预演。"
+  short_description: "从简历和偏好开始找校招岗位，预演填表并逐岗核验投递结果"
+  default_prompt: "使用 $campus-apply 帮我开始校招求职。先运行离线演示，再引导我在本机导入简历和设置偏好，暂不投递。"

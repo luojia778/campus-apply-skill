@@ -6,20 +6,28 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
+import tempfile
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = ".agents/skills/campus-apply/"
+VERSION = "0.2.0"
 SKILL = """
-SKILL.md agents/openai.yaml
+LICENSE SKILL.md agents/openai.yaml
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
 references/profile.md references/jobs.md references/webforms.md references/operations.md
+references/conversation.md references/privacy.md
 scripts/campus.py scripts/ledger.py scripts/workflow.py scripts/webforms.py scripts/jobs.py scripts/resume.py
+scripts/discovery.py scripts/sourcing.py scripts/portals.py scripts/runner.py
+scripts/onboarding.py scripts/vault.py scripts/desktop.py scripts/setup_skill.py scripts/demo_report.py
 """.split()
 FILES = sorted([PREFIX + f for f in SKILL] + """
-.gitattributes .gitignore README.md README_EN.md requirements.txt
+.gitattributes .gitignore README.md README_EN.md requirements.txt LICENSE CHANGELOG.md SECURITY.md CONTRIBUTING.md
+.github/ISSUE_TEMPLATE/bug_report.md .github/PULL_REQUEST_TEMPLATE.md
 docs/architecture.md docs/verification.md docs/licensing.md
 tests/test_jobs.py tests/test_resume.py tests/test_webforms.py tests/test_workflow.py tests/test_release.py
+tests/test_coordination.py tests/test_discovery.py tests/test_portals.py tests/test_vault.py
 tools/check_load.py tools/release.py
 """.split())
 
@@ -34,6 +42,10 @@ RULES = {
     "protected blob": r"(?:(?:AQAAANCMnd8|01000000d08c9ddf)[a-zA-Z0-9+/]{8}|eyJ[a-zA-Z0-9_-]{16,}\.[\w-]{12,}\.)",
     "opaque data": r"(?<![\w-])[A-Za-z0-9+/=_-]{90,}(?![\w-])",
     "sensitive label": r"(?:身份证号|家庭住址|紧急联系人|应用专用密码|收件地址)\s*[:：=]\s*\S+",
+    "private store": r"(?i)CAMPUS-AE1:[A-Za-z0-9+/]{25,}|sqlite format 3\x00",
+    "login data": r'(?i)"(?:cookies|localStorage|sessionStorage)"\s*:\s*\[\s*\{',
+    "webhook": r"(?i)https?://[^\s/]+/(?:api/webhooks|services)/[\w/-]{25,}",
+    "external credential": r"(?i)https?://[^/\s@]+:[^\s/@]+@",
 }
 MAIL = re.compile(r"[\w.+-]+@([a-zA-Z0-9.-]+\.[A-Za-z]{2,})")
 EXAMPLES = {"example.org", "example.com", "example.net", "example.invalid"}
@@ -90,6 +102,10 @@ def collect(mode):
         data[name] = content
     if failures:
         raise ValueError(str(failures))
+    if (data["LICENSE"] != data[PREFIX + "LICENSE"] or
+            hashlib.sha256(data["LICENSE"]).hexdigest()
+            != "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"):
+        raise ValueError("The Apache-2.0 notices must match the reviewed original")
     for asset in ("profile", "blank", "jobs", "form"):
         value = json.loads(data[PREFIX + "assets/" + asset + ".json"])
         if asset == "profile" and (value["name"], value["phone"], value["email"]) != (
@@ -100,23 +116,57 @@ def collect(mode):
     return data
 
 
+def _build(files, directory):
+    members = []
+    for standalone in (True, False):
+        name = "campus-apply" if standalone else "campus-apply-skill"
+        path = directory/(name + "-v" + VERSION + ".zip")
+        contents = {name + "/" + (file[len(PREFIX):] if standalone else file): content
+                    for file, content in files.items() if not standalone or file.startswith(PREFIX)}
+        with ZipFile(path, "x", compression=ZIP_DEFLATED) as archive:
+            for file, content in sorted(contents.items()):
+                entry = ZipInfo(file)
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | 0o644) << 16
+                archive.writestr(entry, content, compress_type=ZIP_DEFLATED)
+        with ZipFile(path) as archive:
+            if (archive.testzip() or archive.namelist() != sorted(contents)
+                    or any(archive.read(key) != val for key, val in contents.items())):
+                raise ValueError("Archive verification failed")
+        members.append(path)
+    scripts = ROOT/PREFIX/"scripts"
+    code = ("import sys;sys.path.insert(0,sys.argv[1]);import campus,demo_report;"
+            "print(demo_report.render(campus.demo()),end='')")
+    page = subprocess.check_output([sys.executable, "-I", "-B", "-S", "-X", "utf8", "-c", code,
+                                    str(scripts)], cwd=directory).replace(b"\r\n", b"\n")
+    if findings(page):
+        raise ValueError("Demo scan failed " + str(findings(page)))
+    demo = directory/("campus-apply-demo-v" + VERSION + ".html")
+    demo.write_bytes(page)
+    members.append(demo)
+    sums = directory/("SHA256SUMS-v" + VERSION + ".txt")
+    sums.write_bytes("".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n"
+                             for p in members).encode("ascii"))
+    return [*members, sums]
+
+
 def package(files):
     directory = ROOT/"dist"
     if directory.resolve() != directory:
         raise ValueError("Unsafe dist path")
     directory.mkdir(exist_ok=True)
-    for standalone in (True, False):
-        name = "campus-apply" if standalone else "campus-apply-skill"
-        path = directory/(name + "-v0.1.0.zip")
-        with ZipFile(path, "x", compression=ZIP_DEFLATED) as archive:
-            for file, content in files.items():
-                if standalone and not file.startswith(PREFIX):
-                    continue
-                entry = ZipInfo(name + "/" + (file[len(PREFIX):] if standalone else file))
-                entry.create_system = 3
-                entry.external_attr = (stat.S_IFREG | 0o644) << 16
-                archive.writestr(entry, content, compress_type=ZIP_DEFLATED)
-        print(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+    with tempfile.TemporaryDirectory(dir=directory) as stage:
+        members = _build(files, Path(stage))
+        for src in members:
+            dest = directory/src.name
+            if dest.is_symlink() or dest.exists() and dest.read_bytes() != src.read_bytes():
+                raise FileExistsError("Different release exists: " + dest.name)
+        for src in members:
+            dest = directory/src.name
+            if not dest.exists():
+                with dest.open("xb") as out:
+                    out.write(src.read_bytes())
+            print(dest.name, hashlib.sha256(dest.read_bytes()).hexdigest())
 
 
 def main():

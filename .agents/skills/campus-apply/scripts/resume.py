@@ -136,13 +136,34 @@ def _entry(section, line, rows):
         rows.append(row)
 
 
+def _candidate_lines(text):
+    """Avoid treating a referee, relative or emergency contact as the applicant."""
+    private_block = False
+    for raw in text.splitlines():
+        line = raw.strip().lstrip("#").strip()
+        if not line:
+            continue
+        if re.match(r"^(?:家庭(?:情况|信息|成员)|紧急联系人|证明人|推荐人|"
+                    r"family members?|references?|emergency contacts?)(?:\s*[:：]|$)", line, re.I):
+            private_block = True
+            yield "其他信息"
+            continue
+        if _HEADER.fullmatch(line) or re.fullmatch(r"(?:基本信息|个人信息|联系方式)[:：]?", line):
+            private_block = False
+        if private_block or re.search(
+                r"(?:身份证|家庭住址|证件编号|紧急联系人|家属|监护人|父亲|母亲|推荐人|证明人|"
+                r"密码|验证码|access[_ -]?token|api[_ -]?key|password)\s*[:：=号]", line, re.I):
+            continue
+        yield line
+
+
 def parse(path) -> dict:
     """Return an editable, unconfirmed profile. Conflicting labels stay empty."""
     text = _read(Path(path))
     profile = json.loads(_BLANK.read_text(encoding="utf-8"))
     labels = {k: set() for k in _LABELS}
     section = None
-    lines = [s.strip().lstrip("#").strip() for s in text.splitlines() if s.strip()]
+    lines = list(_candidate_lines(text))
     consumed = -1
     for index, line in enumerate(lines):
         if index == consumed or not line:
@@ -182,10 +203,17 @@ def parse(path) -> dict:
             for val in values:
                 if val.strip() and val.strip() not in profile[section]:
                     profile[section].append(val.strip())
+    # Only look for unlabeled contacts in the header, not project descriptions.
+    header = []
+    for line in lines[:15]:
+        if _HEADER.fullmatch(line) or line == "其他信息":
+            break
+        header.append(line)
+    contacts = "\n".join(header)
     if not labels["email"]:
-        labels["email"].update(_EMAIL.findall(text))
+        labels["email"].update(_EMAIL.findall(contacts))
     if not labels["phone"]:
-        labels["phone"].update(re.findall(r"(?<!\d)1[3-9]\d{9}(?!\d)", text))
+        labels["phone"].update(re.findall(r"(?<!\d)1[3-9]\d{9}(?!\d)", contacts))
     for key, values in labels.items():
         if key != "school" and len(values) == 1:
             profile[key] = next(iter(values))

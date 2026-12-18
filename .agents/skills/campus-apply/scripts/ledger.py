@@ -10,10 +10,11 @@ import time
 
 import jobs
 import resume
+import vault
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def pack(value):
@@ -30,11 +31,16 @@ def local(path):
     return Path(path).expanduser()
 
 
-def read(path):
+def read(path, db=None):
     path = local(path)
-    if Path(path).stat().st_size > 12 * 1024 * 1024:
-        raise ValueError("JSON exceeds 12 MiB")
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if path.stat().st_size > 20 * 1024 * 1024:
+        raise ValueError("文件超过 20 MiB，分批导入")
+    content = path.read_text(encoding="utf-8-sig")
+    if content.startswith(vault.PREFIX):
+        if db is None:
+            raise ValueError("请使用创建此文件的加密资料库")
+        content = vault.open_text(db, "file", content.rstrip("\n"))
+    return json.loads(content)
 
 
 def private_path(path):
@@ -44,12 +50,14 @@ def private_path(path):
     return path
 
 
-def write_new(path, data):
+def write_new(path, data, db=None):
     path = private_path(path)
+    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False)
+    if db is not None:
+        text = vault.seal(db, "file", text)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
-        f.write("\n")
+        f.write(text + "\n")
     return str(path)
 
 
@@ -58,20 +66,27 @@ def home_path(value=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not root.is_dir() or any((root / name).is_symlink() or
                                 (root / name).resolve().parent != root
-                                for name in ("journal.sqlite3", "browser", "worker.lock")):
+                                for name in ("journal.sqlite3", "browser", "worker.lock", "source.lock")):
         raise ValueError("Invalid home")
     return root
 
 
-def connect(root):
-    db = sqlite3.connect(root/"journal.sqlite3", timeout=8)
+def connect(root, ask=None):
+    db = sqlite3.connect(root/"journal.sqlite3", timeout=8, factory=vault.Connection)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA secure_delete=ON")
+    db.execute("PRAGMA temp_store=MEMORY")
     db.execute("PRAGMA synchronous=FULL")
-    jobs.init(db)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        jobs.init(db)
     db.executescript("""
+    BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS profiles(
         revision INTEGER PRIMARY KEY, created INTEGER NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS onboarding(
+        slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS drafts(
         hash TEXT PRIMARY KEY, job_id INTEGER REFERENCES jobs(id), created INTEGER, body TEXT);
     CREATE TABLE IF NOT EXISTS queue(
@@ -84,10 +99,28 @@ def connect(root):
         job_id INTEGER PRIMARY KEY REFERENCES jobs(id), company_key TEXT NOT NULL,
         state TEXT NOT NULL, draft TEXT REFERENCES drafts(hash),
         started INTEGER, checked INTEGER, receipt TEXT);
+    CREATE TABLE IF NOT EXISTS centers(
+        draft TEXT PRIMARY KEY REFERENCES drafts(hash), job_id INTEGER REFERENCES jobs(id),
+        account TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL,
+        started INTEGER NOT NULL, checked INTEGER, proof TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS unresolved_center ON centers(account)
+        WHERE state='center_verify_only';
+    CREATE TABLE IF NOT EXISTS grant_scopes(
+        job_id INTEGER PRIMARY KEY REFERENCES grants(job_id) ON DELETE CASCADE,
+        scope TEXT NOT NULL CHECK(scope IN ('center','apply')));
+    CREATE TABLE IF NOT EXISTS source_runs(
+        source TEXT PRIMARY KEY, successful INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+        next_try INTEGER NOT NULL, result TEXT, paused INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS observations(
+        job_id INTEGER PRIMARY KEY REFERENCES jobs(id), evidence TEXT, job_hash TEXT,
+        url TEXT, checked INTEGER, source TEXT);
     CREATE TABLE IF NOT EXISTS events(
         seq INTEGER PRIMARY KEY, job_id INTEGER, at INTEGER, action TEXT, draft TEXT);
     CREATE TABLE IF NOT EXISTS worker(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER, pulse INTEGER, state TEXT);
+    CREATE TABLE IF NOT EXISTS worker_control(
+        id INTEGER PRIMARY KEY CHECK(id=1), stopping INTEGER NOT NULL);
+    INSERT OR IGNORE INTO worker_control VALUES(1,0);
     CREATE TABLE IF NOT EXISTS changes(
         id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER);
     INSERT OR IGNORE INTO changes VALUES(1,0);
@@ -103,7 +136,22 @@ def connect(root):
     CREATE TRIGGER IF NOT EXISTS new_profile AFTER INSERT ON profiles BEGIN
         UPDATE changes SET epoch=epoch+1;
     END;
+    CREATE TRIGGER IF NOT EXISTS preserve_center_pending BEFORE UPDATE ON queue
+    WHEN OLD.state='center_verify_only' AND EXISTS(
+        SELECT 1 FROM centers WHERE job_id=OLD.job_id AND state='center_verify_only')
+    BEGIN
+        SELECT RAISE(IGNORE);
+    END;
+    COMMIT;
     """)
+    try:
+        vault.attach(db, ask=ask)
+        # Old grants have no action scope. Never apply a new version under prior consent.
+        with db:
+            db.execute("DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)")
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
@@ -131,7 +179,17 @@ def stamp():
 @contextlib.contextmanager
 def worker(root, db):
     with lock(root):
+        # The kernel lock proves there is no other live worker in this data directory.
+        # Never reuse an authority claimed by a process that exited abnormally.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE worker_control SET stopping=0")
+            for jid, key in db.execute("SELECT job_id,draft FROM grants WHERE claimed=1").fetchall():
+                if not db.execute("SELECT 1 FROM applications WHERE job_id=?", (jid,)).fetchone():
+                    mark(db, jid, "hold_live", "执行中断，请核对现场后重新预演和授权", key=key)
+            db.execute("DELETE FROM grants WHERE claimed=1 OR expires<=?", (stamp(),))
         stop = threading.Event()
+        db._worker_stop = stop
 
         def pulse(conn, state):
             with conn:
@@ -142,6 +200,9 @@ def worker(root, db):
             with contextlib.closing(sqlite3.connect(root/"journal.sqlite3", timeout=4)) as conn:
                 while not stop.wait(10):
                     with contextlib.suppress(sqlite3.OperationalError):
+                        if stopping(conn):
+                            stop.set()
+                            return
                         pulse(conn, "active")
 
         pulse(db, "active")
@@ -152,6 +213,7 @@ def worker(root, db):
         finally:
             stop.set()
             thread.join()
+            db._worker_stop = None
             db.rollback()
             pulse(db, "stopped")
 
@@ -161,32 +223,60 @@ def event(db, jid, action, key=None):
                (jid, stamp(), action, key))
 
 
-def confirm(db, profile):
+def stopping(db):
+    return bool(db.execute("SELECT stopping FROM worker_control WHERE id=1").fetchone()[0])
+
+
+def request_stop(db):
+    with db:
+        db.execute("UPDATE worker_control SET stopping=1 WHERE id=1")
+        db.execute("DELETE FROM grants")
+        event(db, None, "revoked")
+    return {"stop_requested": True, "grants": 0}
+
+
+def confirm(db, profile, *, staged=None):
     errors = resume.validate(profile)
     if errors:
         raise ValueError(" / ".join(errors))
     with db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("INSERT INTO profiles(created,body) VALUES(?,?)",
-                         (stamp(), pack(profile)))
+        if staged is not None:
+            pending = db.execute("SELECT body FROM onboarding WHERE slot=1").fetchone()
+            if not pending or digest(pending[0]) != staged:
+                raise ValueError("草稿已更新，请重新核对")
+        revision = db.execute("SELECT coalesce(max(revision),0)+1 FROM profiles").fetchone()[0]
+        body = vault.seal(db, f"profile:{revision}", pack(profile))
+        db.execute("INSERT INTO profiles VALUES(?,?,?)", (revision, stamp(), body))
+        db.execute("DELETE FROM onboarding")
         db.execute("DELETE FROM grants")
-        db.execute("DELETE FROM queue WHERE job_id NOT IN (SELECT job_id FROM applications)")
+        db.execute("""DELETE FROM queue WHERE job_id NOT IN (SELECT job_id FROM applications)
+                      AND job_id NOT IN (SELECT job_id FROM centers WHERE state='center_verify_only')""")
         event(db, None, "profile_confirmed")
-        return {"revision": row.lastrowid, "grants": 0}
+        return {"revision": revision, "grants": 0}
 
 
 def current(db):
     row = db.execute("SELECT revision,body FROM profiles ORDER BY revision DESC LIMIT 1").fetchone()
     if not row:
         raise ValueError("No confirmed profile. Run init or parse, review, then confirm.")
-    return row[0], json.loads(row[1])
+    return row[0], json.loads(vault.open_text(db, f"profile:{row[0]}", row[1]))
+
+
+def save_snapshot(db, data):
+    key = digest(data)
+    body = vault.seal(db, f"draft:{key}", pack(data))
+    db.execute("INSERT OR IGNORE INTO drafts VALUES(?,?,?,?)",
+               (key, data["job"]["id"], stamp(), body))
+    return key
 
 
 def draft(db, key):
     row = db.execute("SELECT body FROM drafts WHERE hash=?", (key,)).fetchone()
-    if not row or digest(json.loads(row[0])) != key:
+    data = json.loads(vault.open_text(db, f"draft:{key}", row[0])) if row else None
+    if data is None or digest(data) != key:
         raise ValueError("Missing or altered preview")
-    return json.loads(row[0])
+    return data
 
 
 def mark(db, jid, state, reason="", fingerprint=None, key=None):
@@ -201,6 +291,9 @@ def status(db):
     if pulse.get("state") == "active" and stamp() - pulse["pulse"] > 35:
         pulse["state"] = "stale"
     return {"version": VERSION, "worker": pulse,
+            "protection": vault.mode(db),
+            "pending_profile": bool(db.execute("SELECT 1 FROM onboarding").fetchone()),
+            "centers": dict(db.execute("SELECT state,count(*) FROM centers GROUP BY state")),
             "profile_revision": db.execute("SELECT max(revision) FROM profiles").fetchone()[0],
             "jobs": db.execute("SELECT count(*) FROM jobs").fetchone()[0],
             "queue": dict(db.execute("SELECT state,count(*) FROM queue GROUP BY state")),
@@ -216,11 +309,13 @@ def history(db, detailed=False):
     report = []
     for row in rows:
         item = dict(row)
-        snapshot = draft(db, row["draft"]) if row["draft"] else None
+        snapshot = draft(db, row["draft"]) if detailed and row["draft"] else None
         job = snapshot["job"] if snapshot else jobs.get(db, row["job_id"])
         item.update({k: job[k] for k in ("company", "city", "title")})
         if detailed:
             item["snapshot"] = snapshot
+            if item["receipt"]:
+                item["receipt"] = vault.open_text(db, f"receipt:{row['job_id']}", item["receipt"])
         else:
             item["has_receipt"] = bool(item.pop("receipt"))
         report.append(item)

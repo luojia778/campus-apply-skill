@@ -55,6 +55,22 @@ class Listings(unittest.TestCase):
         self.assertEqual(1, jobs.ingest(self.db, [dict(self.a, job_code="OTHER")])["invalid"])
         self.assertEqual(2, len(jobs.all_jobs(self.db)))
 
+    def test_ambiguous_or_contradictory_conditions_and_untrusted_feed(self):
+        profile = dict(degree="本科", major="软件工程", graduation_year=2027)
+        broad = dict(self.a, requirements={"majors": ["计算机类"]})
+        self.assertEqual(jobs.screen(profile, broad)["status"], "review")
+        for exclusion in ("不接受软件工程专业", "非2027届", "本科除外"):
+            item = dict(self.a, requirements={}, jd=exclusion)
+            self.assertEqual(jobs.screen(profile, item)["status"], "review")
+        raw = json.dumps([dict(self.a, requirements={}, source_url=self.b["url"])])
+        with patch.object(jobs, "_read", return_value=raw):
+            result = jobs.search(self.db, {"url": "https://careers.example.org/openings"})
+        self.assertEqual(result["added"], 1)
+        item = jobs.get(self.db, 1)
+        self.assertNotIn("source_url", item)
+        self.assertNotIn("requirements", item)
+        self.assertEqual(jobs.screen(profile, item)["status"], "review")
+
     def test_url_tracking_and_updated_jd(self):
         jobs.ingest(self.db, [self.a])
         refreshed = dict(self.a, url=self.a["url"] + "?utm_source=demo", jd="要求已更新")
@@ -64,6 +80,35 @@ class Listings(unittest.TestCase):
         self.assertEqual([1], jobs.ingest(self.db, [refreshed])["ids"])
         self.assertNotIn("requirements", jobs.get(self.db, 1))
         self.assertEqual("要求已更新", jobs.get(self.db, 1)["jd"])
+
+    def test_bind_list_without_city_or_with_city_options(self):
+        for n, city in enumerate(("", "杭州市、上海市"), 1):
+            employer = dict(self.a, company=f"示例企业{n}", url=self.a["url"]+str(n))
+            original = dict(company=employer["company"] + "有限公司", title=self.a["title"],
+                            city=city, listing_only=True, url="https://www.offerpai.com.cn/jobs")
+            self.assertEqual([n], jobs.ingest(self.db, [original])["ids"])
+            result = jobs.resolve_listing(self.db, n, employer)
+            self.assertEqual((1, [n]), (result["updated"], result["ids"]))
+            self.assertEqual("上海", jobs.get(self.db, n)["city"])
+            self.assertNotIn("listing_only", jobs.get(self.db, n))
+            self.assertEqual([n], jobs.ingest(self.db, [original])["ids"])
+            self.assertEqual(employer["url"], jobs.get(self.db, n)["url"])
+            self.assertEqual(1, jobs.resolve_listing(self.db, n, employer)["invalid"])
+
+    def test_binding_does_not_override_conflicts(self):
+        card = dict(company=self.a["company"], title=self.a["title"], city="上海、杭州",
+                    job_code=self.a["job_code"], listing_only=True,
+                    url="https://www.offerpai.com.cn/jobs")
+        jobs.ingest(self.db, [card, self.b])
+        before = jobs.all_jobs(self.db)
+        for field, conflict in (("company", "另一企业"), ("title", "其他职位"),
+                                ("job_code", "OTHER"), ("city", "南京"),
+                                ("city", "上海、杭州"), ("url", self.b["url"]),
+                                ("url", "https://jinliqiuzhi.com/jobs/1.html")):
+            with self.subTest(field=field):
+                result = jobs.resolve_listing(self.db, 1, dict(self.a, **{field: conflict}))
+                self.assertEqual(1, result["invalid"])
+                self.assertEqual(before, jobs.all_jobs(self.db))
 
     def test_bad_rows_and_links_do_not_block_valid_entries(self):
         bad = [dict(self.a, url=url) for url in ("http://example.org", "file:///tmp",
@@ -115,13 +160,20 @@ class Listings(unittest.TestCase):
             read.return_value = (f'<a href="{path}"><span>查看详情</span></a>'
                                  '<a href="https://example.org/jobs/12">广告</a>')
             source = {"url": "https://" + host + "/", "platform": name}
-            result = jobs.search(self.db, source)
+            if name == "锦鲤求职":
+                with self.assertRaises(ValueError):
+                    jobs.search(self.db, source)
+                parser = jobs._Listings(source["url"])
+                parser.feed(read.return_value)
+                result = jobs.ingest(self.db, parser.items)
+            else:
+                result = jobs.search(self.db, source)
             self.assertEqual(1, result["added"])
             row = jobs.get(self.db, result["ids"][0])
             self.assertEqual("review", jobs.screen({}, row)["status"])
         jobs.ingest(self.db, [dict(self.a, source_url="https://www.offerpai.com.cn/jobs/123")])
         self.assertEqual(jobs.get(self.db, 1)["url"], self.a["url"])
-        read.assert_called()
+        read.assert_called_once()
 
     @patch.object(jobs, "_read")
     def test_public_jobposting_schema_is_a_lead_only(self, read):
@@ -144,14 +196,14 @@ class Listings(unittest.TestCase):
     @patch.object(jobs.time, "sleep")
     @patch.object(jobs, "_read")
     def test_repeated_pages_and_refresh_of_resolved_leads(self, read, sleep):
-        source = {"url": "https://jinliqiuzhi.com/jobs/p{page}.html"}
-        read.return_value = '<a href="/jobs/12.html">查看详情</a>'
+        source = {"url": "https://www.offerpai.com.cn/jobs?p={page}"}
+        read.return_value = '<a href="/jobs/12">查看详情</a>'
         result = jobs.search(self.db, source, pages=5)
         self.assertTrue(result["exhausted"])
         self.assertEqual(2, read.call_count)
-        resolved = dict(self.a, source_url="https://jinliqiuzhi.com/jobs/12.html")
+        resolved = dict(self.a, source_url="https://www.offerpai.com.cn/jobs/12")
         jobs.ingest(self.db, [resolved])
-        read.return_value += '<a href="/jobs/13.html">查看详情</a>'
+        read.return_value += '<a href="/jobs/13">查看详情</a>'
         result = jobs.search(self.db, source)
         self.assertEqual((1, 1), (result["added"], result["duplicates"]))
         self.assertEqual(self.a["url"], jobs.get(self.db, 1)["url"])

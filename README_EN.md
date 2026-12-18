@@ -1,121 +1,128 @@
 # Campus Apply
 
-[简体中文](README.md) · **English**　|　Local candidate `v0.1.0`　|　Python 3.10+　|　Dry run by default
+[简体中文](README.md)　·　**English**　·　[Installation](#installation)　·　[Verification](docs/verification.md)　·　[Apache-2.0](LICENSE)
 
-A Codex skill and standalone CLI for graduates managing campus recruitment applications. Review a résumé once, screen listings, select relevant experience for each job, preview form values, and track which applications have a matching receipt.
+A Codex skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-The demo needs no account, API key, browser or external package. Tests use fictional applicants and simulated sites. **No live recruiting site has been certified with this public build.** Live submission requires site-specific configuration and a human at the terminal.
+**v0.2.0 is a local release candidate.** The default is an offline dry run. Each real write requires the applicant’s own approval and final confirmation. Public pages have been checked anonymously. Tests of website writes used synthetic forms. No live applications have been submitted as part of validation.
 
-## Quick start
+## Try it first
 
-From the repository root, run the following with Python 3.10 or newer.
+> Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-```sh
-python -X utf8 .agents/skills/campus-apply/scripts/campus.py doctor
-python -X utf8 .agents/skills/campus-apply/scripts/campus.py demo
-```
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.2.0.html` from the distribution or ask Codex to generate a new report.
 
-| Fictional role | Result | Reason |
+| Job | Outcome | Reason |
 | --- | --- | --- |
-| Data analysis | simulated | The applicant meets the degree, major, graduation and CET-4 requirements. CET-6 is preferred |
-| Algorithm research | rejected | A master's degree is required |
-| Product analysis | review | The official hard requirements are missing |
+| Data analysis | Preview ready | Degree, major, cohort and CET-4 match. CET-6 is a preference |
+| Algorithm research | Excluded | The minimum is a master’s degree. The fictional applicant has a bachelor’s degree |
+| Product analysis | Review needed | The listing omits mandatory requirements |
 
-The demo discards its temporary database. Append `--export FILE` to the demo command to save the three example rows to a new file outside Git. Regular history and export commands read the selected user's database.
+**Actual submissions are zero.** The temporary demo database is discarded. No sign-in or internet access is required for the local scripts to run the demo.
 
-## Install
+## Installation
 
-Open the repository in Codex, or extract the standalone archive and put the entire `campus-apply` directory under a project's `.agents/skills/` or your own `~/.agents/skills/`. Keep all subdirectories. Check `/skills` in Codex CLI or mention `$campus-apply` directly. Restart the client if necessary. See the [OpenAI skills guide](https://learn.chatgpt.com/docs/build-skills) for discovery and plugin distribution.
+Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-The standard library handles text, Markdown, DOCX, job management and simulation. For text-based PDFs and browser support, install optional dependencies in a virtual environment. Downloading packages requires network access.
+1. Verify `campus-apply-v0.2.0.zip` against `SHA256SUMS-v0.2.0.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.2.0.zip` source package instead.
+2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
+3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 
-```sh
-python -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m playwright install chromium
-```
+<details>
+<summary>Manual installation and optional features</summary>
 
-On Windows use `.venv/Scripts/python`. With the standalone folder, install `pypdf` and `playwright` directly in the chosen environment. An installed Edge browser can use channel `msedge` instead of downloading Chromium. Use the same interpreter for all commands. Prompts, field names and screening vocabulary primarily target Chinese recruitment.
-
-## Typical workflows
-
-> $campus-apply Run the offline demo, explain why each role passed or failed and export the example list.
-
-> $campus-apply Help me review my education and projects, then prepare a 250-character summary for a data analyst role. Do not visit any sites.
-
-> $campus-apply Check pending applications and revoke all unused grants.
-
-From the skill directory, replace uppercase placeholders with your local paths. Inspect the draft before confirming. Each confirmation creates a full profile revision and revokes previous permissions.
+From the extracted `campus-apply` directory, use your local Python launcher. On some systems that is `python3` or `py -3`.
 
 ```sh
-python -X utf8 scripts/campus.py init
-# Alternatively, parse FILE.docx or parse FILE.pdf
-python -X utf8 scripts/campus.py confirm DRAFT.json
-python -X utf8 scripts/campus.py import-jobs JOBS.json
-python -X utf8 scripts/campus.py screen
-python -X utf8 scripts/campus.py preview 1 --limit 250
-python -X utf8 scripts/campus.py run
-python -X utf8 scripts/campus.py history
-python -X utf8 scripts/campus.py todos
+python -B -X utf8 scripts/setup_skill.py --user
+python -B -X utf8 scripts/campus.py doctor
+python -B -X utf8 scripts/campus.py demo
 ```
 
-| Goal | Command or reference |
+Replace `--user` with `--project PATH` to limit installation to one project. Only the reviewed inventory is copied. A different existing installation is left intact. You can also copy the directory to the project’s `.agents/skills/` or the user’s `~/.agents/skills/`. If `CODEX_HOME` is explicitly set, the user installer selects `skills/` under that directory. See [OpenAI's Skills documentation](https://developers.openai.com/codex/skills/).
+
+The following commands download optional packages for PDFs, local encryption and browser operations into a dedicated per-user environment. Ask Codex to handle them if preferred.
+
+```sh
+python -B -X utf8 scripts/setup_skill.py --prepare
+python -B -X utf8 scripts/setup_skill.py --run doctor
+```
+
+Use an existing Chrome or Edge installation, or add `--browser` to `--prepare` to download Chromium. For offline package installation use `--wheels PATH` with a trusted, complete set of compatible wheels. The desktop editor requires a graphical session and Tk. Some Linux distributions package Tk separately.
+
+Ask for an offline browser startup check or use `doctor --check-browser msedge`. Other choices are `chrome` and `chromium`. This optional check uses a fresh session with a blank local page. A normal environment check does not open a browser.
+
+</details>
+
+## Everyday requests
+
+| Tell Codex | Expected behavior |
 | --- | --- |
-| Update confirmed facts and preferences | `profile --out FILE`, edit, then `confirm FILE`. See the [profile schema](.agents/skills/campus-apply/references/profile.md) |
-| Filter or resume a feed | `search FILE --pages 2`. Public URL sources also require `--online`. See [source examples](.agents/skills/campus-apply/references/jobs.md) |
-| Prevent a repeat application | `protect ID` records external history without claiming receipt verification |
-| Run a local queue | `run` processes jobs sequentially. `watch` waits for local updates with idle backoff. Stop with Ctrl+C |
-| Review or export | `status`, `events`, `history`, `export FILE`. Use `--private` with preview, profile, history or export only on a private device |
-| Review a live site | Check the personal résumé center first. Read the [site mapping](.agents/skills/campus-apply/references/webforms.md) and [operating guide](.agents/skills/campus-apply/references/operations.md) before using a dedicated browser |
-| Revoke permission | `revoke ID` or `revoke` for all unconsumed grants. Requests already sent cannot be recalled |
+| “Open the local editor so I can choose a DOCX file without sending contact details to chat.” | Review extracted fields and multiple education, internship and project entries locally |
+| “Look for software roles in Shanghai or Hangzhou. No travel and at most two choices per company.” | Update preferences without changing other approved facts. Changes invalidate existing grants |
+| “Use the public OfferPai campus page. You may enter Shanghai, bachelor’s degree and software engineering. Check one page, then resume later.” | Read dynamic cards and details in a separate guest session and checkpoint completed pages |
+| “Search the public index for Jinli and merge these two permitted result pages.” | Deduplicate sources and flag incomplete or approximate evidence |
+| “Review the official posting and prepare a 300-character introduction for the first job.” | Select relevant, complete facts within the confirmed limit |
+| “Keep previewing new jobs in the foreground. Leave uncertain receipts for review.” | Process jobs independently, back off when idle and only perform online checks with permission |
+| “Stop, revoke outstanding approvals and export the summary to a private location.” | Request a safe stop, clear pending authority and write a new file outside Git |
 
-The bundled references are in Chinese. Preferences include cities, specific locations, industries, roles, salary, employer type, travel, choice limits and exclusions. Unknown hard requirements lead to review. Preferred qualifications and optional points are separate.
+## Platform support and evidence
+
+| Capability | Evidence | Boundaries |
+| --- | --- | --- |
+| Jinli (锦鲤求职) | Public search index sample and offline files | In line with the [service terms](https://jinliqiuzhi.com/terms/), use indexed summaries or authorized CSV, text, HTML and JSON. A separate callback supports future licensed providers |
+| [OfferPai](https://www.offerpai.com.cn/jobs) (Offer派) | Anonymous live list, filters, resume and detail reads | Explicit opt-in for sharing search terms. Dynamic scroll order can change |
+| Employer sites | Offline structured feeds and a public job detail read | JSON, JSON-LD and single-posting evidence. Login challenges and unclear rules require review |
+| Beisen, Moka and Feishu | Public landing pages and isolated synthetic browser tests | Selected controls, steps mounted on one page, coded options, repeated rows, a single in-form résumé file, profile readback and receipt matching. Coverage varies by adapter |
+| Local queue | Real local processes and simulated interruptions | SQLite, single-instance locking, heartbeat, incremental work, bounded retries, manual tasks, statistics and export |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[Reviewed profile] --> S[Screening]
-    B[Public feeds or files] --> D[Deduplication] --> S
-    S --> P[Targeted résumé and dry run]
-    P -->|Separate opt-in| F[Form review and guarded click]
-    F --> V[History verification]
-    V -->|No unique match| T[Manual review]
-    V -->|Unique receipt| R[Verified]
-    P --> L[(Local SQLite)]
-    R --> L
-    T --> L
+    A[Codex conversation] --> B[Local editor and approved facts]
+    A --> C[Job sources and permitted files]
+    C --> D[Deduplication and employer review]
+    D --> E[Eligibility and preview]
+    B --> E
+    E --> F[(SQLite journal and queue)]
+    F --> G[Portal adapters]
+    G --> H[Read-only reconciliation]
+    H --> F
 ```
 
-## Implementation and platform coverage
+```mermaid
+flowchart TD
+    A[Screen and check history] -->|Incomplete| B[Skip or review]
+    A -->|Eligible| C[Review profile and remaining choices]
+    C -->|Needs changes| D[Approve save and reopen profile]
+    D -->|Matches| E[Preview application]
+    C -->|Ready| E
+    E --> F{Single-use grant and final confirmation}
+    F -->|Declined| G[Stop]
+    F -->|Approved| H[Record intent before one request]
+    H --> I{Unique official receipt}
+    I -->|Confirmed| J[Verified]
+    I -->|Uncertain| K[Verify only, never resubmit]
+```
 
-| Area | Implemented and tested locally | Limits |
-| --- | --- | --- |
-| Résumés | Draft extraction, multiple entries, JD-based ranking and UTF-16 length limits | Check every fact. Scanned PDFs, legacy DOC and OCR are unsupported |
-| 锦鲤求职 and Offer派 | Static role links and imported leads | No signed-in crawling or automatic resolution of dynamic listings |
-| Employer websites | Public JSON, JSON-LD JobPosting, paging, filters and checkpoints | Confirm the employer and role manually |
-| Beisen, Moka, Feishu and generic sites | Domain recognition and a configurable Playwright adapter exercised with synthetic HTML | No ready-made corporate mappings. Requires a native single-page form, static history and one same-origin POST |
-| Recovery | File locking, heartbeat, isolated per-job failures, one-use permission and receipt-only recovery | Manually restart the worker. No background service or OS scheduler |
+## Settings and privacy
 
-Login, verification codes, consent, account updates and final review remain under the applicant's control. See the [implementation notes](docs/architecture.md) and [verification matrix](docs/verification.md).
+- Import a text-based PDF, DOCX, TXT or Markdown document. Review the draft before saving. Preferences include cities, specific locations, industries, roles, employer types, salary, travel, choice limits and exclusion terms. Preferences do not authorize writes.
+- Each person should use a private local directory. The default is `~/.campus-apply`. Override it with `CAMPUS_APPLY_HOME` or `--home PATH` before the command. Keep it outside repositories and shared or synchronized folders.
+- **Storage starts in plain mode.** Before saving personal data, choose current-user protection on Windows or a cross-platform passphrase in the local editor. Encryption covers profile versions, staged edits, previews, receipt identifiers and new private exports. Job metadata, browser sessions, input documents and older backups remain outside this protection.
+- Chat content may be processed by your model provider. Choose private files locally and never paste passwords or verification codes into chat. A site may read data as soon as it is entered. Inspect the employer, account, files and permissions before approving any write.
 
-## Privacy and safety
+## FAQ and limitations
 
-- Use a separate local OS account and data directory. Default storage is `~/.campus-apply`. Override with `CAMPUS_APPLY_HOME` or `--home PATH` before the command. Keep it outside repositories and cloud sync.
-- SQLite data, drafts, exports and browser state have no application-level encryption. Protect them with OS access controls and disk encryption. Older revisions remain on disk. Revoke permissions, sign out and manage your own retained files before retiring the tool.
-- Offline CLI operations need no model calls. Information pasted into an online assistant or exposed in tool output can enter that service. For local-only use, handle personal documents in your own terminal.
-- Treat sites and documents as untrusted. Only use reviewed employer domains where automation is permitted. A site may read data during entry. Grants bind one preview, expire within 60 minutes and require interactive confirmation. Do not share credentials, private evidence or screenshots.
+**Do I need to program?** Ask Codex to operate the tools. You review facts, resolve uncertain requirements and personally approve writes. The desktop interface and many portal labels are currently in Simplified Chinese.
 
-## FAQ
+**Why is the queue empty after screening?** Screening is a read-only query. Run previews to populate the queue and tasks. A new source for an existing role counts as an update. Missing criteria require the full employer posting.
 
-**Did the dry run submit anything?** No. Only a unique matching employer history record can produce `verified`.
+**Does every recruiting portal work?** Arbitrary multi-page navigation, cross-origin sign-in, asynchronous pre-uploads, dynamic security fields and unknown widgets may require manual work. Complete challenges, consents, assessments and signatures yourself. Native macOS and Linux workflows and signed-in production transactions remain unverified.
 
-**What if the connection fails?** Check `todos`. A job in `verify_only` may have been submitted. Check its record and never click again.
-
-**Why did a site stop working?** Hidden controls, multi-step forms, redirects, pre-uploads, dynamic components or an account mismatch can block the adapter. Complete unsupported steps manually. Employer aliases, city names and batches also require judgment.
+**What if a request times out?** Ask for the journal and pending checks. After an uncertain write, only reconcile the official record. Never clear protections or resubmit. Revoking authority cannot recall a request already sent. Restart the foreground worker manually after exiting.
 
 ## Roadmap and contributions
 
-Priorities include more synthetic site fixtures, stronger local data protection, complex fields and additional operating systems. Use fictional data for regression tests, document any new permissions and failure modes, and review every release path. Run the checks in [verification](docs/verification.md) before proposing changes. Never create a real application during tests.
-
-**License pending owner selection.** See the [license comparison](docs/licensing.md). This candidate is for local review.
+Priorities include licensed sources, authorized site compatibility checks, more form components and native macOS and Linux tests. Contributions should use synthetic fixtures only. See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [architecture](docs/architecture.md), [release notes](CHANGELOG.md) and [licensing](docs/licensing.md). Supporting technical guides are in Chinese.
