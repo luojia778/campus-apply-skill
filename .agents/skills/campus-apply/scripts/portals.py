@@ -49,7 +49,7 @@ _GROUPS = {
     "awards": ("获奖经历", "获奖情况", "奖励荣誉"),
 }
 _DETAIL = {
-    "学校": "school", "学校名称": "school", "院校名称": "school", "毕业院校": "school",
+    "学校": "school", "学校名称": "school", "院校": "school", "院校名称": "school", "毕业院校": "school",
     "学历": "degree", "专业": "major", "专业名称": "major", "所学专业": "major", "绩点": "gpa",
     "GPA": "gpa", "项目名称": "name", "项目角色": "role", "担任角色": "role",
     "项目描述": "description", "项目介绍": "description", "职责描述": "description",
@@ -164,7 +164,11 @@ _INVENTORY = r"""(root, w) => {
         const group = e.closest('[class^=apply-fields-],[data-repeat],.experience-item');
         const step = e.closest(w.step + ',[role=tabpanel],[data-step]');
         const owners = [e.id, e.placeholder, e.getAttribute('aria-label'),
-          ...[...(e.labels || [])].map(l=>l.textContent)];
+          ...[...(e.labels || [])].map(l=>{
+            const copy=l.cloneNode(true);
+            copy.querySelectorAll('input,textarea,select,[role=listbox]').forEach(n=>n.remove());
+            return copy.textContent;
+          })];
         for(let p=e.parentElement;p;p=p.parentElement){
             owners.push(p.id,p.className,p.getAttribute('aria-label'));
             const h=p.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,[role=heading],[class*=section-title])');
@@ -213,8 +217,12 @@ def _shape(page, adapter, mode):
             files[name] = dict(name=name, required=True, step=step)
             continue
         group = next((k for k, titles in _GROUPS.items() if _clean(field["heading"]) in titles), None)
+        level = web.education_level(name, label, heading, *field.get("owners", [])) if not foreign else None
+        detail = re.sub(r"^(?:专科|大专|高职|本科|学士|硕士|博士)(?:阶段|就读|毕业)?", "", label)
         if foreign:
             source = "manual"
+        elif level and _DETAIL.get(detail) in {"school", "major", "degree", "gpa", "start", "end"}:
+            source = f"education@{level}.{_DETAIL[detail]}"
         elif group and label in _DETAIL:
             sub = _DETAIL[label]
             index = field["row"] if field["row"] is not None else 0
@@ -446,20 +454,33 @@ def _records(page, job, form, preview, before):
     for i in range(count):
         row = rows.nth(i)
         _require(row.is_visible(), "存在不可见的投递记录")
-        parts = {_clean(text) for text in row.evaluate(
-            "row => [...row.querySelectorAll('*')].filter(n=>n.getClientRects().length).map(n=>n.innerText)")}
+        cells = [_clean(value) for value in row.evaluate("""row => [...row.querySelectorAll('*')]
+            .filter(n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible'
+              && !n.closest('.remark,.note,[data-note],[data-remark]') && !n.children.length)
+            .map(n=>n.matches('[data-job-code],.job-code') && /^[A-Za-z0-9_-]+$/.test(n.innerText.trim())
+              ? '职位编号：'+n.innerText.trim() : n.innerText)""")]
+        parts = set(cells)
         text = row.inner_text()
         code = form["code"]
-        has_code = re.search(r"(?<![A-Za-z0-9_-])" + re.escape(code) + r"(?![A-Za-z0-9_-])", text, re.I)
+        codes = {m[1] for v in cells if (m := re.fullmatch(
+            r"(?:(?:职位|岗位)(?:编号|编码|代码)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{1,80})", v, re.I))}
+        codes.update(m[1] for v in cells if (m := re.fullmatch(
+            re.escape(job["title"]) + r"\s*[(（]([A-Za-z0-9_-]{1,80})[)）]", v)))
+        # Also support the compact, ordered title / city / code / state / reference layout.
+        if (len(cells) == 5 and cells[:2] == [job["title"], job["city"]]
+                and cells[3] in web._SUBMITTED and re.fullmatch("[A-Za-z0-9_-]{1,80}", cells[2])):
+            codes.add(cells[2])
+        has_code = code in codes
         role = (job["title"] in parts or f"{job['title']}({code})" in parts
                 or f"{job['title']}（{code}）" in parts)
         city = job["city"] in parts
         if has_code or role and city:
             _require(not before, "官网存在相似记录，禁止重复投递")
-            _require(has_code and role and city and parts & web._SUBMITTED
+            _require(codes == {code} and role and city and len(parts & web._SUBMITTED) == 1
                      and not re.search("撤回|撤销|草稿|取消|失败|已关闭", text), "官网回执信息不一致")
-            refs = re.findall(r"(?:投递编号|回执编号|申请编号|申请单号|Application ID)\s*[:：]?\s*([A-Za-z0-9_-]{4,80})\b", text)
-            _require(len(refs) == 1, "缺少唯一的回执编号")
+            refs = [m[1] for v in cells if (m := re.fullmatch(
+                r"(?:投递编号|回执编号|申请编号|申请单号|Application ID)\s*[:：]?\s*(.*)", v, re.I))]
+            _require(len(refs) == 1 and web.valid_receipt(refs[0], code), "缺少唯一的回执编号")
             matches.append(refs[0])
         if before:
             values = row.evaluate("""row => ['code','title','city'].map(k=>{
@@ -469,8 +490,9 @@ def _records(page, job, form, preview, before):
             })""")
             if not all(values):
                 # Unlabelled columns are only useful for an unambiguous known record.
-                known = [(r["code"], r["title"], r["city"]) for r in preview.get("local_choices", [])
-                         if r["code"] and r["code"] in {v.casefold() for v in parts}
+                known = [(r.get("raw_code", r["code"]), r["title"], r["city"])
+                         for r in preview.get("local_choices", [])
+                         if r["code"] and r.get("raw_code", r["code"]) in (parts | codes)
                          and r["title"] in parts and r["city"] in parts]
                 _require(len(known) == 1 and parts & web._SUBMITTED
                          and all(not v or v.casefold() == k.casefold() for v, k in zip(values, known[0])),
@@ -479,11 +501,12 @@ def _records(page, job, form, preview, before):
             other, title, location = values
             _require(other.casefold() != code.casefold() and
                      (title, location) != (job["title"], job["city"]), "官网存在相似记录，禁止重复投递")
-            remote.append((other.casefold(), title, location))
+            _require(not codes or codes == {other}, "岗位编号证据冲突")
+            remote.append((other, title, location))
     web.history_complete(page, body)
     _identity(page, url, job, preview, mode="history")
     if before:
-        web.check_choices(preview, remote)
+        web.check_choices(preview, remote, raw=True)
     else:
         _require(len(matches) == 1, "不能确认唯一的官网回执")
         return dict(verified=True, receipt=matches[0])

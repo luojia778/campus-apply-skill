@@ -215,6 +215,8 @@ class SyntheticPortals(unittest.TestCase):
                 html = HEADER + f"""<h2>我的投递（1）</h2><article class={css}>
                     <span>研发实习</span><span>上海</span><span>LAB42</span>
                     <span>{state}</span><b>回执编号：TEST_ONLY</b></article>"""
+                if hasattr(self, "post_history"):
+                    html = HEADER + self.post_history
         elif path in ("/apply", "/submit", "/resume/save") and req.method == "POST":
             self.actions.append((path, req.post_data_buffer))
             if path == "/resume/save":
@@ -254,6 +256,117 @@ class SyntheticPortals(unittest.TestCase):
         return f"""<h2>我的投递（1）</h2><article class=delivery-item>
             <span class=job-title>{title}</span><span class=job-city>{city}</span>
             <span class=job-code>{code}</span><span>已投递</span></article>"""
+
+    def grant_fixture(self):
+        self.fictional_account = True
+        root = Path(self.temp.name)
+        db = ledger.connect(root)
+        self.addCleanup(db.close)
+        ledger.confirm(db, dict(PROFILE, name="虚构测试", email="person@example.org", phone="00000",
+                               education=[], projects=[], internships=[], awards=[], certificates=[]))
+        with db:
+            jid, = jobs.ingest(db, [dict(JOB, jd="虚构岗位描述", requirements={}, open=True)],
+                               reviewed=True)["ids"]
+        preview = workflow.inspect_site(db, root, jid, attachment=self.pdf)
+        ui = Mock()
+        ui.approve.return_value = ui.confirm.return_value = True
+        # Only the reserved domain guard is mocked. All browser traffic remains in memory.
+        domain = patch.object(workflow, "urlsplit")
+        domain.start().return_value.hostname = "fixture.local"
+        self.addCleanup(domain.stop)
+        workflow.authorize(db, jid, preview["preview"], 5, ui=ui)
+        return db, root, jid, ui
+
+    def test_filtered_closure_during_final_review_invalidates_grant(self):
+        db, root, jid, ui = self.grant_fixture()
+        self.assertEqual(len(workflow.permissions(db)), 1)
+        def changed(*args):
+            with db:
+                update = dict(JOB, open=False, jd="已停止招聘", requirements={"min_degree": "博士"})
+                result = jobs.search(db, {"pages": [[update]], "filters": {"degree": "本科"}})
+            self.assertEqual(result["filtered"], 1)
+            return True
+        ui.confirm.side_effect = changed
+        with self.assertRaisesRegex(ValueError, "grant"):
+            workflow.submit(db, root, jid, ui=ui)
+        ui.confirm.assert_called_once()
+        self.assertFalse(workflow.permissions(db))
+        self.assertFalse(self.actions)
+        self.assertFalse(workflow.one(db, jid))
+        entry = jobs.get(db, jid)
+        self.assertTrue(entry["open"])
+        self.assertFalse(entry["conflicts"][0]["open"])
+        self.assertEqual(workflow.preview(db, jid)["state"], "review")
+
+    def test_misplaced_code_and_placeholder_stay_pending_then_verify_once(self):
+        db, root, jid, ui = self.grant_fixture()
+        def receipt(code, ref, extra=""):
+            return f"""<h2>我的投递（1）</h2><article class=delivery-item>
+                <span>研发实习</span><span>上海</span><span>职位编号：{code}</span>
+                <span>已投递</span><b>回执编号：{ref}</b>{extra}</article>"""
+        self.post_history = receipt("OTHER-9", "ACK-200", "<p>原志愿编号：LAB42</p>")
+        self.assertEqual(workflow.submit(db, root, jid, ui=ui)["state"], "verify_only")
+        self.assertFalse(workflow.permissions(db))
+        for page in (receipt("OTHER-9", JOB["job_code"]), receipt("LAB42", "null"),
+                     receipt("LAB42", "undefined"), receipt("LAB42", "ACK-200", "<b>岗位编号：OTHER</b>"),
+                     receipt("LAB42", "ACK-200", "<b>申请编号：ACK-201</b>")):
+            self.post_history = page
+            self.assertEqual(workflow.verify(db, root, jid)["state"], "verify_only")
+            self.assertIsNone(workflow.one(db, jid)["receipt"])
+        self.assertFalse(workflow.run(db, root, live=True, ui=ui))
+        self.post_history = receipt("LAB42", "ACK-200")
+        self.assertEqual(workflow.verify(db, root, jid)["state"], "verified")
+        with self.assertRaises(ValueError):
+            workflow.verify(db, root, jid)
+        self.assertEqual(workflow.one(db, jid)["receipt"], "ACK-200")
+        self.assertEqual(ledger.status(db)["applications"], {"verified": 1})
+        self.assertEqual(len(self.actions), 1)
+
+    def test_history_marker_must_belong_to_history_not_navigation(self):
+        args = self.prepare(attachment=self.pdf)
+        guard = Mock()
+        for marker in ("data-loaded=false", "data-history-loaded=false", ""):
+            self.history_html = f"""<nav aria-busy=false>我的申请</nav>
+                <main {marker}>我的投递（0）暂无投递记录</main>
+                <script>setTimeout(()=>document.querySelector('main').innerHTML='更新中',5000)</script>"""
+            with self.assertRaisesRegex(ValueError, "加载完成"):
+                web.live(*args, guard, lambda: True, lambda: True)
+        guard.assert_not_called()
+        self.assertFalse(self.actions)
+
+    def test_nested_counsellor_group_does_not_borrow_applicant_data(self):
+        self.page = HEADER + """<form method=post action=/apply>
+            <fieldset><legend>本人基本信息</legend><label>手机号<input name=mine required></label></fieldset>
+            <section><h2>辅导员联系方式</h2><fieldset><legend>基本信息</legend>
+              <label>手机号<input name=other required></label></fieldset></section>
+            <label>邮箱<input name=supervisorEmail></label><button>确认投递</button></form>"""
+        args = self.prepare()
+        self.assertEqual(args[2]["values"], {"mine": PROFILE["phone"]})
+        self.assertEqual(set(args[2]["missing"]), {"other", "supervisorEmail"})
+        with self.assertRaises(ValueError):
+            web.live(*args, Mock(), lambda: True, lambda: True)
+        self.assertFalse(self.actions)
+
+    def test_school_level_binding_and_full_history_notice(self):
+        self.page = HEADER + """<form method=post action=/apply>
+            <label>专科院校<input name=lower required></label>
+            <label>本科院校<input name=upper required></label><button>确认投递</button></form>"""
+        full = dict(PROFILE, education=[dict(school="乙学院", degree="本科"),
+                                        dict(school="甲学院", degree="专科")])
+        hidden = dict(full, display=dict(show_associate=False, education="highest"))
+        form = web.discover(JOB, hidden, None)
+        limited = web.plan(hidden, JOB, "", form)
+        self.assertEqual(limited["values"], {"upper": "乙学院"})
+        self.assertEqual(limited["missing"], ["lower"])
+        self.page += "<p>请从高中起填写教育经历</p>"
+        with self.assertRaisesRegex(ValueError, "完整教育"):
+            web.discover(JOB, hidden, None)
+        self.assertFalse(self.actions)
+        self.page = self.page.split("<p>请从")[0]
+        plan = web.plan(full, JOB, "", form)
+        self.assertTrue(web.live(JOB, form, plan, None, lambda: True, lambda: True, lambda: True)["verified"])
+        self.assertEqual(parse_qs(self.actions[0][1].decode()), {"lower": ["甲学院"], "upper": ["乙学院"]})
+        self.assertEqual(len(self.actions), 1)
 
     def test_02_owner_blocks_beside_applicant(self):
         self.page = HEADER + """<form method=post action=/apply>

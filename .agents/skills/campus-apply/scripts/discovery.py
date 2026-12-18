@@ -30,6 +30,7 @@ _FIELDS = {
     "岗位链接": "url", "链接": "url", "详情链接": "url", "来源链接": "url",
     "发布日期": "published", "发布时间": "published", "JD": "jd", "岗位描述": "jd",
     "行业": "industry", "招聘分类": "category", "更新标签": "updated_label",
+    "官网岗位编号": "job_code", "截止日期": "deadline",
 }
 
 
@@ -67,6 +68,8 @@ def _entry(item, platform):
             result["url"] = u.geturl()
     if result.get("published"):
         result["published"] = result["published"][:10]
+    if type(item.get("open")) is bool:
+        result["open"] = item["open"]
     return jobs._clean(result)
 
 
@@ -495,7 +498,14 @@ def _related_major(value, wanted):
 
 def _major_match(row, wanted):
     majors = row.get("major", "")
-    value = majors or row.get("jd", "")
+    jd = row.get("jd", "")
+    value = majors or jd
+    unrestricted = r"专业不限|不限专业|不限学科|其他专业(?:亦|也|均)?(?:可|能|接受)|专业不作限制"
+    if majors and (re.search(unrestricted, jd) or re.search(unrestricted, majors) or
+                   re.search(r"优先|优选|加分|更佳|倾向", majors)):
+        # Conflicting hard restrictions require human review, not silent exclusion.
+        if not jobs.excluded_text(majors, wanted, r"(?:专业|方向|类)?") or re.search(unrestricted, jd):
+            return True
     if jobs.excluded_text(value, wanted, r"(?:专业|方向|类)?"):
         return False
     if re.search(r"专业不限|不限专业", value) or majors == "不限":
@@ -627,11 +637,11 @@ def _cached(db, card, fingerprint, marked):
     return dict(url=hit[2], jd=hit[3]), False
 
 
-def _page(db, batch, platform, filters, applied, stats, reader, details, done, reset):
+def _page(db, batch, platform, filters, applied, stats, reader, details, done, reset, page):
     """Prioritize missing evidence over optional enrichment; keep listing order."""
     dynamic = done is not None
     work, kept, writes = [], [], []
-    invalidated = []
+    invalidated, ignored = [], []
     counts = Counter()
     list_only = {k: v for k, v in filters.items()
                  if k in ("city", "degree", "company_type", "published_since")}
@@ -643,6 +653,7 @@ def _page(db, batch, platform, filters, applied, stats, reader, details, done, r
                     and _related_major(row.get("major"), filters["major"])):
                 stats["related"] += 1
         else:
+            ignored.append(row)
             stats["filtered" if verdict is False else "unknown"] += 1
 
     for index, item in enumerate(batch):
@@ -655,7 +666,8 @@ def _page(db, batch, platform, filters, applied, stats, reader, details, done, r
             complete = not item.get("_partial_description")
             record(index, row, _match(row, filters, applied, complete=complete))
             continue
-        card = jobs.card_key(row) if row.get("listing_only") else row["url"]
+        card = ("page:" + _fingerprint([applied, page, jobs.card_key(row)])
+                if row.get("listing_only") else row["url"])
         fingerprint = _fingerprint(row)
         token = f"{fingerprint}:{counts[card]}"
         counts[card] += 1
@@ -690,6 +702,7 @@ def _page(db, batch, platform, filters, applied, stats, reader, details, done, r
                 invalidated.append((card,))
             if not row["jd"]:
                 # Never attach a fresh label to the last known JD when a read fails.
+                ignored.append(row)
                 stats["unknown"] += 1
                 done.add(token)
                 continue
@@ -697,6 +710,7 @@ def _page(db, batch, platform, filters, applied, stats, reader, details, done, r
                     and jobs._platform(jobs._url(row["url"]).hostname) == OFFER):
                 writes.append((card, fingerprint, time.time(), row["url"], row["jd"]))
         elif not optional or stale or cached:
+            ignored.append(row)
             stats["unknown"] += 1
             stats["pending"] += 1
             continue
@@ -705,6 +719,8 @@ def _page(db, batch, platform, filters, applied, stats, reader, details, done, r
 
     # Keep network reads outside the write transaction. Cache complete negative
     # results too, so a new query need not re-open every rejected card.
+    for row in ignored:
+        jobs.observe(db, row)
     if invalidated:
         db.executemany("DELETE FROM offer_detail_cache WHERE card=?", invalidated)
     if writes:
@@ -731,12 +747,13 @@ def _scan(db, key, platform, reader, source, filters, pages, details, reset, che
         else:
             batch, end = _saved(source[n-1], platform), n == len(source)
         digest = _fingerprint(batch)
-        kept = _page(db, batch, platform, filters, applied, stats, reader, details, done, reset)
+        kept = _page(db, batch, platform, filters, applied, stats, reader, details, done, reset, n)
         result = jobs.ingest(db, kept)
         for name in jobs._stats():
             stats[name] += result[name]
         seen.update(dict.fromkeys(result["ids"]))
-        end = end or not batch or bool(reader and digest == prev)
+        # Repeated card text does not prove exhaustion. The reader reports the
+        # end explicitly, and page and detail budgets bound every scan.
         if stats["pending"]:
             end = False
             db.execute("INSERT OR REPLACE INTO discovery_progress VALUES(?,?,?)",

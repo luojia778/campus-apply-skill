@@ -185,6 +185,37 @@ AI一键网申
         with patch.object(d, "_browser", return_value=nullcontext(reader)):
             return d.search(self.db, d.OFFER, checkpoint=self.db.commit, **filters)
 
+    def test_weak_cards_are_page_scoped_and_identical_lists_do_not_end_search(self):
+        class Reader(FakeOffer):
+            def read(inner, n):
+                inner.number = n
+                return inner.cards, n == 3
+
+            def detail(inner, index, card):
+                inner.opened.append(inner.number)
+                return dict(url=f"/jobs/{300 + inner.number}", jd="财务" if inner.number == 1 else "采购")
+
+        reader = Reader("运营")
+        first = self.search(reader, keyword="采购", pages=3, details=1)
+        self.assertEqual((first["next_page"], first["pending"], first["filtered"]), (2, 1, 1))
+        rest = self.search(reader, keyword="采购", pages=3, details=3)
+        self.assertTrue(rest["exhausted"])
+        self.assertEqual(reader.opened, [1, 2, 3])
+        self.assertEqual({jobs.get(self.db, i)["url"].split("/")[-1] for i in rest["ids"]}, {"302", "303"})
+        self.assertEqual(self.search(reader, keyword="采购", pages=3, details=0)["cache_hits"], 3)
+        fresh = self.search(reader, keyword="采购", pages=3, details=3, reset=True)
+        self.assertEqual((fresh["duplicates"], fresh["details"], fresh["cache_hits"]), (2, 3, 0))
+
+    def test_provider_repeating_without_end_marker_respects_page_budget(self):
+        calls = []
+        def fetch(n):
+            calls.append(n)
+            return [dict(company="示例", city="合肥", title="助理", url="/jobs/444")], False
+        result = d.collect_authorized(self.db, d.OFFER, adapter_id="local", fetch_page=fetch, pages=3)
+        self.assertEqual(calls, [1, 2, 3])
+        self.assertEqual((result["added"], result["duplicates"], result["next_page"]), (1, 2, 4))
+        self.assertFalse(result["exhausted"])
+
     def test_07_update_marker_changes_and_reset_refresh(self):
         reader = FakeOffer("要求本科")
         self.assertEqual(1, self.search(reader)["added"])

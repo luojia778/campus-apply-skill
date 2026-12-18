@@ -173,6 +173,27 @@ class TestResume(unittest.TestCase):
         draft = resume.parse(path)
         self.assertFalse(draft["phone"] or draft["email"])
 
+    def test_nested_generic_headings_do_not_release_third_party_contact(self):
+        path = self.root / "sections.txt"
+        for title in ("辅导员联系方式", "导师", "紧急联系人", "班主任", "Academic advisor", "Counsellor"):
+            raw = f"姓名：示例同学\n{title}\n基本信息\n联系方式\n手机：12345\n邮箱：other@example.invalid"
+            path.write_text(raw, encoding="utf-8")
+            other = resume.parse(path)
+            self.assertFalse(other["email"] or other["phone"], title)
+            path.write_text(raw + "\n本人联系方式\n手机：00000\n邮箱：self@example.invalid", encoding="utf-8")
+            own = resume.parse(path)
+            self.assertEqual((own["phone"], own["email"]), ("00000", "self@example.invalid"))
+
+    def test_normalized_gpa_labels_filtered_without_changing_fact_store(self):
+        for label in ("ＧＰＡ", "Ｇ ｐ Ａ", "g.P.a", "绩 点", "Grade Point Average", "g\u200bpA"):
+            fact = label+"：3.77"
+            data = dict(education=[dict(school="示例大学", degree="本科", description=fact)],
+                        projects=[dict(name="数据报表", description=fact)], skills=["SQL", fact])
+            self.assertIn("3.77", resume.tailor(data, {}))
+            private = dict(data, display=dict(show_gpa=False))
+            self.assertNotIn("3.77", resume.tailor(private, {}))
+            self.assertEqual(private["education"][0]["description"], fact)
+
     def test_form_owner_labels(self):
         for text in ("紧 急 联 系 人", "emergencyContactName", "referee_phone", "parent.email",
                      "familyMemberPhone", "推荐人姓名", "guardian-phone", "证明人联系方式"):

@@ -20,6 +20,24 @@ class Listings(unittest.TestCase):
         self.rows = json.loads((SKILL / "assets/jobs.json").read_text(encoding="utf-8"))
         self.a, self.b, self.c = self.rows
 
+    def test_same_link_changed_threshold_cannot_reuse_old_requirements(self):
+        for n, field in enumerate(("degree", "major", "cohort")):
+            a = dict(self.a, job_code=f"DEG-{n}", url=self.a["url"]+str(n))
+            updated = dict(a, **{field: "资格有变化"})
+            updated.pop("requirements")
+            jid, = jobs.ingest(self.db, [a, updated])["ids"]
+            job = jobs.get(self.db, jid)
+            self.assertEqual(job["conflicts"][0][field], "资格有变化")
+            self.assertEqual(jobs.screen({}, job)["status"], "review")
+
+    def test_identifiers_keep_separators_and_case_even_with_identical_titles(self):
+        codes = ("12-34", "1-234", "1234", "12_34", "AB-34", "ab-34")
+        rows = [dict(self.a, job_code=code, url=self.a["url"]+str(i)) for i, code in enumerate(codes)]
+        self.assertEqual(jobs.ingest(self.db, rows)["added"], len(rows))
+        self.assertEqual(jobs.ingest(self.db, rows)["duplicates"], len(rows))
+        self.assertEqual([r[0] for r in self.db.execute("SELECT code FROM jobs ORDER BY id")], list(codes))
+        self.assertEqual(jobs.ingest(self.db, [dict(rows[0], url="https://example.org/alternate")])["ids"], [1])
+
     def test_hard_preferred_optional_and_unknown(self):
         profile = dict(degree="本科", major="计算机科学与技术", graduation_year=2027, english="CET-4")
         good, rejected, review = [jobs.screen(profile, j) for j in self.rows]

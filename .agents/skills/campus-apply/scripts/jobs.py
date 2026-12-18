@@ -117,7 +117,27 @@ def _clean(item):
 def _keys(job):
     company = re.sub(r"(股份有限公司|有限责任公司|有限公司)$", "", _norm(job["company"]))
     return (company, _norm(job["title"]), _norm(job["city"]).removesuffix("市"),
-            _norm(job.get("job_code", "")))
+            job.get("job_code", "").strip())
+
+
+def reindex_codes(db):
+    """Rebuild lookup keys only. Never split historical applications speculatively."""
+    groups = {}
+    for jid, body, old_key in db.execute("SELECT id,body,code FROM jobs").fetchall():
+        entry = json.loads(body)
+        employer, _, _, code = _keys(entry)
+        if code:
+            groups.setdefault((employer, _norm(code)), []).append((jid, entry, old_key, code))
+    for (_, folded), members in groups.items():
+        for jid, entry, old_key, code in members:
+            # Multiple source links in a lossy bucket cannot prove the other raw IDs.
+            links = {x["url"] for x in entry.get("origins", [])}
+            known = {x["job_code"] for x in entry.get("source_history", []) if x.get("job_code")}
+            if (len(members) > 1 or known - {code} or
+                    (len(links) > 1 and folded == old_key)):
+                entry["legacy_collision"] = True
+            if code != old_key or entry.get("legacy_collision"):
+                db.execute("UPDATE jobs SET body=?,code=? WHERE id=?", (_json(entry), code, jid))
 
 
 def card_key(job):
@@ -127,8 +147,9 @@ def card_key(job):
 
 
 def _disagrees(old, incoming):
-    if incoming.get("listing_only") or (not old.get("jd") and not old.get("company") and
-                                        not old.get("job_code") and not old.get("requirements")):
+    if incoming.get("listing_only") and not incoming.get("job_code"):
+        return False
+    if not any(old.get(k) for k in ("jd", "company", "job_code", "requirements")):
         return False
     for i in (1, 2):
         a, b = _keys(old)[i], _keys(incoming)[i]
@@ -144,24 +165,71 @@ def _disagrees(old, incoming):
     return False
 
 
-def _store(db, job, *, binding=None, reviewed=False):
-    company, title, city, code = _keys(job)
-    if job.get("listing_only"):
-        links = {card_key(job)}
-    else:
-        links = {_link_key(job[k]) for k in ("url", "source_url") if k in job}
-        if _platform(_url(job["url"]).hostname) and title and company:
-            links.add(card_key(job))
+def _exact(db, job):
+    """Only persistent links or the exact employer/code pair identify a refresh."""
+    company, _, _, code = _keys(job)
+    links = set() if job.get("listing_only") else {
+        _link_key(job[k]) for k in ("url", "source_url") if k in job}
     matches = {r[0] for link in links for r in db.execute(
         "SELECT job_id FROM job_links WHERE link=?", (link,))}
     if company and code:
         matches.update(r[0] for r in db.execute(
             "SELECT id FROM jobs WHERE company_key=? AND code=?", (company, code)))
+    return matches, links
+
+
+def _previous_lead(old, job):
+    # Previously adjudicated summaries are not new evidence. Explicit closures
+    # and structured hard conditions always require another check.
+    return (job["url"] != old["url"] and job in old.get("source_history", [])
+            and not any(k in job for k in ("open", "deadline", "requirements"))
+            and not re.search(r"已关闭|已截止|已结束|已下线|停止招聘", job.get("jd", "")))
+
+
+def observe(db, job, *, structured_only=False):
+    """A filtered result may still invalidate an existing approval. Never add a lead here."""
+    matches, _ = _exact(db, job)
+    if len(matches) != 1:
+        return False
+    jid = matches.pop()
+    old = get(db, jid)
+    old.pop("id")
+    if structured_only and ("requirements" not in old or old["requirements"] == job.get("requirements")):
+        return False
+    a, b = _keys(old), _keys(job)
+    if any(a[i] and b[i] and a[i] != b[i] for i in (0, 3)):
+        return False
+    if not _disagrees(old, job) or job in old.get("conflicts", []) or _previous_lead(old, job):
+        return False
+    old.setdefault("conflicts", []).append(job)
+    db.execute("UPDATE jobs SET body=? WHERE id=?", (_json(old), jid))
+    return True
+
+
+def _store(db, job, *, binding=None, reviewed=False):
+    company, title, city, code = _keys(job)
+    matches, links = _exact(db, job)
+    if job.get("listing_only"):
+        links = {card_key(job)}
+    if not matches and _platform(_url(job["url"]).hostname) and title and company:
+        card = db.execute("SELECT job_id FROM job_links WHERE link=?", (card_key(job),)).fetchone()
+        if card and (job.get("listing_only") or get(db, card[0]).get("listing_only")):
+            matches.add(card[0])
     if not matches and company and title and city:
         # Distinct official codes may coexist even with the same display name.
-        matches.update(r[0] for r in db.execute(
+        candidates = db.execute(
             """SELECT id FROM jobs WHERE company_key=? AND title_key=? AND city_key=?
-               AND (code='' OR ?='' OR code=?)""", (company, title, city, code, code)))
+               AND (code='' OR ?='' OR code=?)""", (company, title, city, code, code))
+        for (candidate,) in candidates:
+            prior = get(db, candidate)
+            if not reviewed and prior.get("employer_reviewed"):
+                continue
+            if not prior.get("listing_only") and not job.get("listing_only"):
+                # Separate detail URLs on one platform are stronger than a shared title.
+                if (_platform(_url(prior["url"]).hostname) == _platform(_url(job["url"]).hostname)
+                        or (not reviewed and _disagrees(prior, job))):
+                    continue
+            matches.add(candidate)
     if binding is not None:
         # A requested binding is an additional claim, never an override of a
         # different record found by employer URL, official code or exact title.
@@ -192,9 +260,11 @@ def _store(db, job, *, binding=None, reviewed=False):
                 result["job_code"] = old["job_code"]
             if history:
                 result["source_history"] = history
-        elif (old.get("employer_reviewed") and not same and job in old.get("source_history", [])):
+        elif old.get("employer_reviewed") and _previous_lead(old, job):
             result = old.copy()
-        elif (not resolved and (not same or old.get("employer_reviewed") or old.get("conflicts"))
+        elif (not resolved and (not same or old.get("employer_reviewed") or old.get("conflicts")
+              or ("requirements" in old and any(k in job and job[k] != old.get(k)
+                  for k in ("degree", "major", "cohort", "open", "deadline", "requirements"))))
               and _disagrees(old, job)):
             result = old.copy()
             conflicts = old.get("conflicts", [])
@@ -213,7 +283,8 @@ def _store(db, job, *, binding=None, reviewed=False):
                 result.pop("listing_only", None)
             changed = any(old.get(field) != result.get(field)
                           for field in ("jd", "title", "city", "job_code", "url"))
-            if changed and "requirements" not in job:
+            if "requirements" not in job and (changed or any(
+                    old.get(k) != result.get(k) for k in ("degree", "major", "cohort", "open", "deadline"))):
                 result.pop("requirements", None)
         else:
             result = old.copy()
@@ -393,6 +464,8 @@ def screen(profile, job):
     if wanted.get("salary") and (type(job.get("salary")) is not int or
                                  job["salary"] < wanted["salary"]):
         preferences.append("月薪低于期望或未披露")
+    if job.get("legacy_collision"):
+        review.append("旧版编号存在碰撞风险，请核对来源与原始编号")
     if job.get("conflicts"):
         review.insert(0, "不同来源的岗位事实冲突，请重新核对官网")
     return {"status": "review" if job.get("conflicts") else "rejected" if reject else "review" if review else "eligible",
@@ -587,13 +660,19 @@ def search(db, source, pages=1, *, checkpoint=None):
         for item in batch:
             try:
                 job = _clean({**item, "platform": source.get("platform", item.get("platform", ""))})
-                if not _matches(job, filters):
-                    stats["filtered"] += 1
-                    continue
+                selected = _matches(job, filters)
                 if "url" in source:
                     # A network feed is never the person who reviewed employer facts.
-                    for key_to_drop in ("requirements", "source_url", "preferred", "optional"):
+                    job.pop("source_url", None)
+                    if isinstance(job.get("requirements"), dict):
+                        # It may invalidate old facts but cannot assert eligibility.
+                        observe(db, job, structured_only=True)
+                    for key_to_drop in ("requirements", "preferred", "optional"):
                         job.pop(key_to_drop, None)
+                if not selected:
+                    observe(db, job)
+                    stats["filtered"] += 1
+                    continue
                 kind, jid = _store(db, job)
             except (ValueError, TypeError, AttributeError):
                 stats["invalid"] += 1
@@ -601,7 +680,7 @@ def search(db, source, pages=1, *, checkpoint=None):
             stats[kind] += 1
             seen[jid] = None
         stats["pages"] += 1
-        end = (not batch or digest == prev or ("url" in source and "{page}" not in source["url"])
+        end = (("url" in source and (not batch or digest == prev or "{page}" not in source["url"]))
                or ("pages" in source and n == len(source["pages"])))
         prev, n = (None, 1) if end else (digest, n + 1)
         db.execute("INSERT OR REPLACE INTO search_cursors VALUES(?,?,?)", (key, n, prev))

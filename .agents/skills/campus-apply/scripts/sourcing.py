@@ -46,7 +46,7 @@ def leads(db, platform, entries, *, filters=None):
     filters = {k: v for k, v in (filters or {}).items() if v}
     if "degree" in filters:
         _check(jobs._degree(filters["degree"]) is not None, "请使用标准学历名称")
-    accepted, invalid, filtered, unknown, related = [], 0, 0, 0, 0
+    accepted, ignored, invalid, filtered, unknown, related = [], [], 0, 0, 0, 0
     for entry in entries:
         try:
             _check(isinstance(entry, dict), "无效记录")
@@ -59,12 +59,16 @@ def leads(db, platform, entries, *, filters=None):
                 if filters.get("major") and discovery._related_major(row.get("major"), filters["major"]):
                     related += 1
             elif match is False:
+                ignored.append(row)
                 filtered += 1
             else:
+                ignored.append(row)
                 unknown += 1
         except (TypeError, KeyError, ValueError):
             invalid += 1
     with db:
+        for row in ignored:
+            jobs.observe(db, row)
         result = jobs.ingest(db, accepted)
         result["invalid"] += invalid
         return dict(result, filtered=filtered, unknown=unknown, related=related)
@@ -198,8 +202,7 @@ def inspect_text(db, jid, url, text, source, facts=None):
     _check(0 < len(text) <= 100_000, "请提供完整且不超过十万字的单岗公告")
     _check(not re.search(r"人机验证|验证码登录|滑块|访问受限|访问过于频繁|登录后查看|captcha", text, re.I),
            "页面要求登录或验证，停止读取")
-    _check(not re.search(r"岗位已下线|职位已下线|停止招聘|投递已截止|招聘已结束|职位已关闭", text),
-           "公告显示职位可能已经关闭")
+    closed = re.search(r"岗位已下线|职位已下线|停止招聘|投递已截止|招聘已结束|(?:招聘|岗位|职位)已关闭", text)
     # Store only a content digest and matching results. Never persist or echo page HTML.
     anchors = _anchors(job, {} if facts is None else facts)
     words = jobs._norm(text)
@@ -211,6 +214,12 @@ def inspect_text(db, jid, url, text, source, facts=None):
     complete = (all(matched[k] for k in ("company", "title", "city")) and
                 (not anchors["job_code"] or matched["job_code"]) and
                 len(words) >= 30 and len(words) > sum(map(len, anchors.values())) + 10)
+    if closed:
+        if complete:
+            with db:
+                jobs.observe(db, jobs._clean(dict(company=job["company"], title=job["title"],
+                    city=job["city"], job_code=code or "", url=url, open=False, platform="企业官网")))
+        raise ValueError("公告显示职位可能已经关闭")
     clues = [line.strip()[:180] for line in text.splitlines() if
              re.search(r"学历|学位|专业|届毕业|毕业时间|毕业生|本科|硕士|博士|英语|四六级|CET|必备|优先|截止|职位编号", line)]
     clues = [s for s in clues if not re.search(r"@|[0-9]{10}|https?://|密码|密钥", s, re.I)]

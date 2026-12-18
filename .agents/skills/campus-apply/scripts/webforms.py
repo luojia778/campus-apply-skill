@@ -64,10 +64,22 @@ def _platform(url):
     return "generic"
 
 
+def education_level(*clues):
+    """Field wording takes precedence over position in a filtered education list."""
+    levels = {level for clue in clues if (level := resume._level(str(clue)))}
+    if len(levels) > 1:
+        raise ValueError("教育栏学历标识不一致，请核对")
+    return next(iter(levels), None)
+
+
 def _value(profile, source, tailored):
     if source == "tailored":
         return tailored.strip()
     root, *parts = source.split(".")
+    if root.startswith("education@"):
+        level = int(root.split("@")[1])
+        matches = [r for r in profile.get("education", []) if resume._level(r.get("degree", "")) == level]
+        return matches[0].get(parts[0], "") if len(matches) == 1 and len(parts) == 1 else ""
     _require(root in _SOURCES, "不支持此资料字段")
     val = profile.get(root)
     for part in parts:
@@ -120,7 +132,7 @@ def plan(profile, job, tailored, form):
     fields, files = form["fields"], form.get("files", {})
     _require(isinstance(fields, dict) and fields and isinstance(files, dict)
              and not (fields.keys() & files.keys()), "需要独立的字段映射和附件映射")
-    values, documents, missing = {}, {}, []
+    values, documents, missing, levels = {}, {}, [], {}
     for key, field in fields.items():
         _require(isinstance(field, dict) and not field.keys() - {
             "selector", "name", "source", "required", "max_length", "options"
@@ -130,7 +142,19 @@ def plan(profile, job, tailored, form):
                                      (key, field.get("selector", ""), field.get("name", "")))):
             missing.append(key)
             continue
+        if source.startswith("education.") or source.startswith("education@") or source in ("degree", "major", "gpa"):
+            level = education_level(key, field.get("name", ""), field.get("selector", ""))
+            if source.startswith("education@"):
+                declared = int(source.split(".")[0].split("@")[1])
+                _require(declared in range(1, 5) and (not level or declared == level), "教育映射与标签不符")
+                level = declared
+            if level:
+                levels[key] = level
+                source = f"education@{level}.{source.split('.')[-1]}"
         value = _value(profile, source, tailored)
+        if (key in levels and not value) or not resume.permitted_text(original, value):
+            missing.append(key)
+            continue
         if not value and not field.get("required", False):
             continue
         if (not value or len(value.encode("utf-16-le")) // 2 > field.get("max_length", 10000)
@@ -148,7 +172,7 @@ def plan(profile, job, tailored, form):
             documents[key], _ = _document(file)
         except (OSError, ValueError, KeyError, TypeError):
             missing.append(key)
-    return dict(values=values, files=documents, missing=missing,
+    return dict(values=values, files=documents, missing=missing, education_levels=levels,
                 partial_education=len(original.get("education", [])) != len(profile.get("education", [])),
                 max_choices=profile.get("preferences", {}).get("max_choices", 1),
                 account=profile.get("email", ""), platform=_platform(job.get("url", "")))
@@ -240,15 +264,27 @@ def history_complete(page, body, *, explicit=False):
             (explicit || !document.scripts.length ||
              [...document.querySelectorAll('[data-loaded=true],[data-history-loaded=true],'
              + '[aria-busy=false]')].some(n=>n.getClientRects().length &&
-               /投递|申请/.test(n.innerText))) &&
+               getComputedStyle(n).visibility==='visible' && !n.closest?.('nav,header,[role=navigation]') &&
+               (/暂无投递记录|暂无申请记录|尚未投递职位|还没有投递过任何职位/.test(n.innerText) ||
+                n.querySelector?.('tr:has(td),[role=row],.delivery-item,.application-record,'
+                  + '.record-item,.application-item,.application-card,.position-record,'
+                  + '[class*=application-card],[class*=delivery-record]')))) &&
             ![...document.querySelectorAll('[aria-busy=true],[role=progressbar],.loading,.spinner,'
-              + '[data-loading=true],[data-loaded=false],a[rel=next],[aria-label="下一页"],'
+              + '[data-loading=true],[data-loaded=false],[data-history-loaded=false],'
+              + 'a[rel=next],[aria-label="下一页"],'
               + '.pagination,.semi-pagination,.ant-pagination')].some(
             n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden')""", explicit) is True,
              "官网记录尚无可靠的加载完成证据")
 
 
-def check_choices(plan, remote):
+def valid_receipt(value, code=""):
+    return bool(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{4,80}", value)
+                and re.search("[A-Za-z1-9]", value) and value.casefold() != code.casefold()
+                and value.casefold() not in {"null", "none", "undefined", "false", "true",
+                                              "unknown", "pending", "empty", "not_available", "nan"})
+
+
+def check_choices(plan, remote, *, raw=False):
     """Count the union for this applicant and employer. Only exact identities overlap."""
     local = plan.get("local_choices", [])
     cap = plan["max_choices"]
@@ -258,7 +294,9 @@ def check_choices(plan, remote):
         _require(code and title and city, "无法识别官网历史的岗位归属")
         for item in local:
             same_role = (title, city) == (item["title"], item["city"])
-            if item["code"] == code:
+            if item["code"] == code.casefold():
+                if raw and item.get("raw_code"):
+                    _require(item["raw_code"] == code, "岗位编号大小写不一致，需人工核对")
                 _require(same_role and code not in overlap and item.get("scoped", True),
                          "志愿记录账号、编号或归属冲突")
                 overlap.add(code)
@@ -283,23 +321,25 @@ def _records(page, job, form, plan, before):
         row = rows.nth(idx)
         code, title, city = (_text(row, spec[k]) for k in ("job_code", "title", "city"))
         _require(row.is_visible() and code and title and city, "官网记录缺少可核对标识")
-        remote.append((code.casefold(), title, city))
+        remote.append((code, title, city))
         same_code = code.casefold() == form["code"].casefold()
         same_role = title == job["title"] and city == job["city"]
         if same_role or same_code:
             _require(not before, "已有相似投递记录，请人工核对")
-            _require(same_role and same_code and _text(row, spec["status"]) in _SUBMITTED,
+            _require(same_role and code == form["code"] and _text(row, spec["status"]) in _SUBMITTED,
                      "投递记录信息不一致或状态待确认")
             receipt = _text(row, spec["reference"])
-            _require(re.fullmatch(r"[A-Za-z0-9_-]{4,80}", receipt), "回执编号须人工核实")
+            _require(valid_receipt(receipt, code), "回执编号须人工核实")
             matches.append(receipt)
     marker = _one(page, spec["loaded"])
+    _require(marker.evaluate("n => !!n.closest('nav,header,[role=navigation]')") is not True,
+             "导航区域不能证明历史已加载")
     explicit = bool(re.search(r"^(?:已加载|加载完成|全部加载完毕|loaded|complete)$",
                               marker.inner_text().strip(), re.I))
     history_complete(page, body, explicit=explicit)
     _identity(page, spec["url"], job, form, plan, history=True)
     if before:
-        check_choices(plan, remote)
+        check_choices(plan, remote, raw=True)
     else:
         _require(len(matches) == 1, "缺少唯一官网回执")
         return dict(verified=True, receipt=matches[0])
@@ -320,14 +360,26 @@ def _confirm(confirm, mode="apply"):
 
 
 def complete_education_required(text):
-    return bool(re.search(r"完整教育|全部教育|所有教育|所有学历|从(?:高中|大专|专科|本科)开始|"
-                          r"教育(?:经历|背景).{0,12}(?:填全|完整|不得遗漏)|full education history", text, re.I))
+    for clause in re.split(r"[。；;!?！？]", text):
+        compact = re.sub(r"\s+", "", clause).casefold()
+        if re.search(r"(?:无需|不用|无须|不必|不要求).{0,6}(?:完整|全部|所有)", compact):
+            continue
+        if re.search(r"(?:完整|全部|所有|每段|所有阶段).{0,8}(?:教育|学历|学习经历)|"
+                     r"(?:教育经历|教育背景|学历经历|学历信息|学习经历).{0,14}(?:填全|完整|全部|不得遗漏|逐段)|"
+                     r"(?:从|自)(?:高中|中专|大专|专科|本科)(?:开始|起|填写|填起|阶段起)|"
+                     r"(?:full|complete)education(?:al)?history", compact):
+            return True
+    return False
 
 
 def _check_ownership(node):
     clues = node.evaluate("""el => {
         const values = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'),
-            ...[...(el.labels || [])].map(l=>l.innerText)];
+            ...[...(el.labels || [])].map(l=>{
+                const copy=l.cloneNode(true);
+                copy.querySelectorAll('input,textarea,select,[role=listbox]').forEach(n=>n.remove());
+                return copy.textContent;
+            })];
         for(let p=el.parentElement;p;p=p.parentElement){
             values.push(p.getAttribute('aria-label'),p.id,p.className);
             const title=p.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,[role=heading])');
@@ -337,6 +389,7 @@ def _check_ownership(node):
         return values.filter(x=>typeof x==='string' && x);
     }""")
     _require(not any(resume.third_party(value) for value in clues), "第三方或归属不明的字段须由本人处理")
+    return clues
 
 
 def _fill(page, job, form, plan, preflight=None, payload=None):
@@ -356,7 +409,12 @@ def _fill(page, job, form, plan, preflight=None, payload=None):
     for key, spec in fields.items():
         _identity(page, target_url(job, form), job, form, plan)
         node = _one(scope, spec["selector"])
-        _check_ownership(node)
+        clues = _check_ownership(node)
+        source = spec.get("source", _LABELS.get(key, key))
+        if source.startswith("education") or source in ("degree", "major", "gpa"):
+            actual_level = education_level(*clues)
+            _require(not actual_level or actual_level == plan.get("education_levels", {}).get(key),
+                     "网页指定的学历与已审核映射不符")
         _require(node.evaluate("""el => Boolean(el.name && el.form && el.form === el.closest('form')
              && [...el.form.elements].filter(other => other.name === el.name).length === 1)"""),
                  "表单控件名称缺失、重复或不属于目标表单")

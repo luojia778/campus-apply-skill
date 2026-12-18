@@ -222,6 +222,17 @@ class Local(unittest.TestCase):
             browser.assert_not_called()
             fetch.assert_not_called()
 
+    def test_preferred_major_and_conflicting_summary_retained_for_review(self):
+        def examine(major, jd):
+            return sourcing.leads(self.db, "锦鲤", [dict(LEAD, major=major, jd=jd)],
+                                  filters={"major": "旅游管理"})
+        self.assertEqual(examine("仅限市场营销专业", "限市场营销专业")["filtered"], 1)
+        for major, jd in (("市场营销专业优先，其他专业亦可", "专业不限"),
+                          ("市场营销优先", "欢迎应届生"), ("仅限市场营销", "专业不限")):
+            result = examine(major, jd)
+            self.assertEqual(result["filtered"], 0)
+            self.assertEqual(jobs.screen(self.sample, jobs.get(self.db, result["ids"][0]))["status"], "review")
+
     def test_provider_resume_after_network_interruption(self):
         calls = []
         def fetch(page):

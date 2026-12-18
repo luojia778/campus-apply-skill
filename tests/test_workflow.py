@@ -210,6 +210,77 @@ class Journal(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT state FROM queue WHERE job_id=?", (self.jid,)).fetchone()[0],
                          "hold_live")
 
+    def test_filtered_update_requires_exact_identity_to_revoke(self):
+        key = self.fake_grant()
+        new = dict(self.item, open=False, jd="已停止招聘", requirements={"min_degree": "硕士"})
+        def refresh(update):
+            with self.db:
+                result = jobs.search(self.db, {"pages": [[update]], "filters": {"degree": "本科"}})
+            self.assertEqual((result["filtered"], result["added"], result["ids"]), (1, 0, []))
+        for code in ("OTHER", ""):
+            refresh(dict(new, job_code=code, url=HOST+"/similar"))
+            workflow.ready(self.db, self.jid, key)
+            self.assertEqual(len(workflow.permissions(self.db)), 1)
+        refresh(dict(new, url=HOST+"/changed"))
+        self.assertFalse(workflow.permissions(self.db))
+        with self.assertRaises(ValueError):
+            workflow.ready(self.db, self.jid, key)
+        saved = jobs.get(self.db, self.jid)
+        self.assertEqual(saved["jd"], self.item["jd"])
+        self.assertEqual(saved["conflicts"][0]["jd"], new["jd"])
+
+    def test_index_and_saved_filters_do_not_hide_stale_evidence(self):
+        import discovery
+        for mode in ("index", "file"):
+            link = "https://jinliqiuzhi.com/jobs/" + ("230" if mode == "index" else "231") + ".html"
+            item = dict(self.items[0], job_code=mode, url=link, degree="本科")
+            with self.db:
+                jid, = jobs.ingest(self.db, [item])["ids"]
+            changed = dict(item, degree="硕士", open=False)
+            if mode == "index":
+                result = sourcing.leads(self.db, "锦鲤", [changed], filters={"degree": "本科"})
+            else:
+                path = self.root/"leads.json"
+                path.write_text(json.dumps([changed]), encoding="utf-8")
+                result = discovery.search(self.db, "锦鲤", saved_pages=[path], degree="本科")
+            self.assertEqual(result["filtered"], 1)
+            self.assertFalse(jobs.get(self.db, jid)["conflicts"][0]["open"])
+
+    def test_explicit_employer_closure_blocks_existing_authority(self):
+        self.fake_grant()
+        text = " ".join(self.item[k] for k in ("title", "company", "city", "job_code", "jd"))
+        with self.assertRaisesRegex(ValueError, "关闭"):
+            sourcing.inspect_text(self.db, self.jid, self.item["url"], text+" 招聘已结束", "user_text")
+        self.assertFalse(workflow.permissions(self.db))
+        self.assertEqual(workflow.preview(self.db, self.jid)["state"], "review")
+
+    def test_upgrade_separated_code_keys_and_history_preservation(self):
+        with self.db:
+            for code in ("5-12", "51-2"):
+                jobs.ingest(self.db, [dict(self.items[0], job_code=code, url=HOST+"/"+code)])
+            self.db.execute("UPDATE jobs SET code='512' WHERE id IN (4,5)")
+            self.db.execute("DELETE FROM journal_upgrades WHERE version=202")
+        workflow.protect(self.db, 4)
+        evidence = tuple(workflow.one(self.db, 4))
+        self.db.close()
+        db = ledger.connect(self.root)
+        self.addCleanup(db.close)
+        self.assertEqual([r[0] for r in db.execute("SELECT code FROM jobs WHERE id>3 ORDER BY id")],
+                         ["5-12", "51-2"])
+        self.assertEqual(evidence, tuple(workflow.one(db, 4)))
+        self.assertTrue(workflow.preview(db, 4)["protected"])
+        self.assertEqual(jobs.screen(self.profile, jobs.get(db, 5))["status"], "review")
+
+    def test_remote_requirement_change_is_evidence_only(self):
+        self.fake_grant()
+        refresh = dict(self.item, requirements={"min_degree": "硕士"})
+        with self.db, patch.object(jobs, "_read", return_value=json.dumps([refresh])):
+            jobs.search(self.db, {"url": HOST + "/feed", "filters": {"degree": "本科"}})
+        self.assertFalse(workflow.permissions(self.db))
+        saved = jobs.get(self.db, self.jid)
+        self.assertEqual(saved["requirements"], self.item["requirements"])
+        self.assertEqual(saved["conflicts"][0]["requirements"]["min_degree"], "硕士")
+
     def test_preflight_revocation_uses_fresh_connection(self):
         self.fake_grant()
 

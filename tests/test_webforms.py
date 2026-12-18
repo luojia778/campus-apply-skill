@@ -73,6 +73,57 @@ class FormsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "完整加载"):
             records()
 
+    def test_named_education_and_final_display_filter(self):
+        profile = dict(self.profile, education=[dict(school="示例甲校", degree="专科"),
+                                                dict(school="示例乙校", degree="本科")])
+        fields = {"专科院校": dict(source="education.0.school"), "first": dict(source="education.0.school"),
+                  "本科院校": dict(source="education.1.school"), "简介": dict(source="tailored")}
+        def plan():
+            return webforms.plan(profile, JOB, "Ｇ ｐ Ａ 3.92", dict(fields=fields))
+        self.assertEqual(plan()["values"]["专科院校"], "示例甲校")
+        profile["display"] = dict(show_gpa=False, show_associate=False, education="highest")
+        self.assertEqual(plan()["values"], {"first": "示例乙校", "本科院校": "示例乙校"})
+        self.assertEqual(set(plan()["missing"]), {"专科院校", "简介"})
+        profile["education"].append(dict(school="同级第二段", degree="本科"))
+        self.assertIn("本科院校", plan()["missing"])
+
+    def test_history_wording_and_negative_controls(self):
+        for prompt in ("请填写完整的教育经历", "请从高中起填写教育经历", "教育经历须全部填写",
+                       "教育经历请从高中填起", "请完整填写教育经历", "请填写所有学历",
+                       "Full education history"):
+            self.assertTrue(webforms.complete_education_required(prompt), prompt)
+        for prompt in ("只需最高学历", "请填写最高学历", "不要求完整教育经历", "教育经历（选填）"):
+            self.assertFalse(webforms.complete_education_required(prompt), prompt)
+
+    def test_generic_receipt_placeholders_and_wrong_code(self):
+        page = Mock()
+        page.locator.return_value.count.return_value = 1
+        page.locator.return_value.is_visible.return_value = True
+        page.locator.return_value.inner_text.return_value = "已加载"
+        page.evaluate.return_value = True
+        values = {".total": "1", ".city": JOB["city"], ".title": JOB["title"],
+                  ".code": "DEMO", ".status": "已提交", ".reference": "ACK-155"}
+        def read():
+            with patch.object(webforms, "_open"), patch.object(webforms, "_identity"), \
+                    patch.object(webforms, "_text", side_effect=lambda scope, key: values[key]):
+                return webforms._records(page, JOB, self.form, self.plan, before=False)
+        self.assertEqual(read()["receipt"], "ACK-155")
+        for value in ("NULL", "undefined", "DEMO", "----", "0000", "Pending"):
+            values[".reference"] = value
+            with self.assertRaisesRegex(ValueError, "回执编号"):
+                read()
+        values[".code"] = "OTHER"
+        with self.assertRaisesRegex(ValueError, "信息不一致"):
+            read()
+
+    def test_raw_identifiers_cannot_collapse_case_or_separator(self):
+        record = dict(code="abc-01", raw_code="ABC-01", title="演示", city="南京", scoped=True)
+        plan = dict(max_choices=2, local_choices=[record])
+        webforms.check_choices(plan, [("ABC-01", "演示", "南京")], raw=True)
+        for code in ("abc-01", "A-BC01", "ABC01"):
+            with self.assertRaises(ValueError):
+                webforms.check_choices(plan, [(code, "演示", "南京")], raw=True)
+
     def test_sample(self):
         form = asset("form")
         result = webforms.plan(self.profile, JOB, "项目概述", form)

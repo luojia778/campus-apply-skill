@@ -14,7 +14,7 @@ import vault
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 
 def pack(value):
@@ -177,6 +177,9 @@ def connect(root, ask=None):
                     job.pop("id")
                     job["employer_reviewed"] = True
                     db.execute("UPDATE jobs SET body=? WHERE id=?", (pack(job), jid))
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(202)").rowcount:
+                db.execute("DELETE FROM grants")
+                jobs.reindex_codes(db)
             db.execute("DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)")
     except BaseException:
         db.close()

@@ -143,7 +143,8 @@ def _entry(section, line, rows):
 # Match labels, section titles and form identifiers, including camelCase keys.
 _THIRD = re.compile(
     r"(?:紧急|应急|备用)\s*(?:联[系络]|电话|手机|邮箱)|联[系络]人|"
-    r"家庭(?:情况|信息|成员|关系)|第三方联系人|"
+    r"家庭(?:情况|信息|成员|关系)|第三方联系人|辅导员|导师|班主任|指导老师|指导教师|"
+    r"counsell?or|advis[oe]r|mentor|supervisor|tutor|"
     r"家属|亲属|家长|监护人|配偶|父亲|母亲|父母|推荐人|内推人|证明人|推荐老师|"
     r"emergency|(?:urgent|emergent)[\s_.-]*contact|contact[\s_.-]*person|"
     r"next[\s_.-]*of[\s_.-]*kin|family[\s_.-]*(?:members?|contacts?|info|phone)|"
@@ -152,7 +153,7 @@ _THIRD = re.compile(
 _OWNER = re.compile(
     rf"(?P<other>{_THIRD.pattern})|"
     r"(?<!\w)(?P<self>(?:本人|应聘者|应聘人|求职者|申请人|个人)"
-    r"(?=\s*(?:信息|资料|姓名|电话|手机|邮箱|联系|电子邮箱|[:：]|$))|基本信息|"
+    r"(?=\s*(?:基本信息|信息|资料|姓名|电话|手机|邮箱|联系|电子邮箱|[:：]|$))|"
     r"(?:applicant|candidate|personal details)(?=\s|[:：]|$))"
     r"\s*(?:信息|资料)?\s*[:：]?\s*", re.I)
 
@@ -185,6 +186,7 @@ def _candidate_lines(text):
             suffix = owner["other"] and fragment.endswith(("（", "(", "[", "【"))
             if fragment and not private_block and not suffix and _safe_fragment(fragment):
                 yield fragment
+            # Generic subheadings (basic/contact info) inherit the enclosing owner.
             private_block = bool(owner["other"])
             inline_contact = False
             yield "其他信息" if private_block else "个人信息"
@@ -352,10 +354,22 @@ def display_settings(profile):
 
 
 def _level(degree):
+    degree = unicodedata.normalize("NFKC", degree)
     for i, pattern in enumerate((_ASSOCIATE, r"本科|学士|Bachelor", r"硕士|Master", r"博士|Ph\.?D"), 1):
         if re.search(pattern, degree, re.I):
             return i
     return 0
+
+
+def permitted_text(profile, value):
+    """Compare normalized labels only. Never rewrite the applicant's stored text."""
+    settings = display_settings(profile)
+    compact = re.sub(r"[\s.\u200b-\u200d\ufeff]+", "", unicodedata.normalize("NFKC", value)).casefold()
+    if not settings["show_gpa"] and re.search("gpa|绩点|gradepointaverage", compact):
+        return False
+    if not settings["show_associate"] and re.search("专科|大专|高职|associate['’]?s?degree", compact):
+        return False
+    return True
 
 
 def display_profile(profile):
@@ -371,31 +385,27 @@ def display_profile(profile):
         rows[:] = [row for row, level in zip(rows, levels) if level == highest]
         if view.get("degree") and _level(view["degree"]) != highest:
             raise ValueError("最高学历与教育经历不一致，请人工核对")
-    suppress = []
     if not settings["show_associate"]:
-        suppress.append(r"专科|大专|高职|Associate(?:['’]s)? Degree")
         rows[:] = [row for row in rows if _level(row.get("degree", "")) != 1
-                   and not re.search(suppress[-1], " ".join(row.values()), re.I)]
+                   and permitted_text({"display": {"show_associate": False}}, " ".join(row.values()))]
         if _level(view.get("degree", "")) == 1:
             view.update(degree="", major="", gpa="", graduation_year=None)
     if not settings["show_gpa"]:
-        suppress.append(r"G[\s.]*P[\s.]*A|绩点|grade point average")
         view["gpa"] = ""
         for row in rows:
             row.pop("gpa", None)
-    if suppress:
+    if not settings["show_associate"] or not settings["show_gpa"]:
         # Omit whole labelled free-text claims instead of rewriting their meaning.
-        hidden = re.compile("|".join(suppress), re.I)
         for group in _ROWS:
             for row in view.get(group, []):
                 for key, value in list(row.items()):
-                    if hidden.search(value):
+                    if not permitted_text(profile, value):
                         del row[key]
         for key in _LISTS:
             if key in view:
-                view[key] = [value for value in view[key] if not hidden.search(value)]
+                view[key] = [value for value in view[key] if permitted_text(profile, value)]
         for key in ("english", "major", "degree"):
-            if hidden.search(view.get(key, "")):
+            if not permitted_text(profile, view.get(key, "")):
                 view[key] = ""
     return view
 
@@ -437,6 +447,8 @@ def tailor(profile, job, limit: int = 500) -> str:
         facts.append("英语｜" + profile["english"])
     selected = []
     for fact in sorted(dict.fromkeys(facts), key=score, reverse=True):
+        if not permitted_text(profile, fact):
+            continue
         size = len(fact.encode("utf-16-le")) // 2 + bool(selected)
         if size <= limit:
             selected.append(fact)

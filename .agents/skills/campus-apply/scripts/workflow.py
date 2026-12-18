@@ -81,7 +81,8 @@ def choices(db, jid, profile):
             original, revision = snapshot["job"], snapshot["revision"]
         else:
             original = json.loads(row["original"]) if row["original"] else entry
-        check(not entry.get("conflicts") and all(not original.get(k) or original[k] == entry.get(k)
+        check(not entry.get("conflicts") and not entry.get("legacy_collision")
+              and all(not original.get(k) or original[k] == entry.get(k)
               for k in ("job_code", "title", "city")), "历史志愿标识有变，需人工核对")
         if revision and revision != current_revision:
             body = db.execute("SELECT body FROM profiles WHERE revision=?", (revision,)).fetchone()[0]
@@ -91,7 +92,8 @@ def choices(db, jid, profile):
         check(jobs._keys(entry)[1:3] != jobs._keys(target)[1:3] and
               (not entry.get("job_code") or jobs._keys(entry)[3] != jobs._keys(target)[3]),
               "本地已有相似投递，需人工核对")
-        local.append(dict(code=entry.get("job_code", "").casefold(), title=entry["title"],
+        local.append(dict(code=entry.get("job_code", "").casefold(), raw_code=entry.get("job_code", ""),
+                          title=entry["title"],
                           city=entry["city"], scoped=bool(revision)))
     return local
 
@@ -322,6 +324,8 @@ def record(db, jid, response, action="apply"):
     if response.get("verified") is not True or not isinstance(receipt, str) or not receipt.strip():
         return {"job_id": jid, "state": not_yet}
     key = pending["draft"]
+    if not center and not webforms.valid_receipt(receipt, store.draft(db, key)["form"]["code"]):
+        return {"job_id": jid, "state": not_yet}
     with db:
         db.execute("BEGIN IMMEDIATE")
         if center:
