@@ -80,8 +80,10 @@ def cycle(db, root, sources=(), *, check_receipts=False, live=False, ui=None,
         row = _record(db, ["source", source], lambda: _acquire(db, root, source), delay, force=force)
         if row:
             result["sources"].append(dict(row, source=i))
-    if (preview or result["sources"]) and not store.stopping(db):
-        result["previews"] = workflow.run(db, root)
+    if not store.stopping(db):
+        full = preview or bool(result["sources"])
+        if full or db.execute("SELECT 1 FROM preview_retry WHERE attempts<3 AND wait_cycles=0").fetchone():
+            result["previews"] = workflow.run(db, root, automatic=True, retry_only=not full)
     if live and not store.stopping(db):
         result["applications"] = workflow.run(db, root, live=True, ui=ui)
     return result
@@ -117,4 +119,8 @@ def watch(db, root, sources=(), *, interval=30, delay=1800, check_receipts=False
             time.sleep(pause)
         elif stop.wait(pause):
             break
+        if db.execute("SELECT 1 FROM preview_retry WHERE attempts<3 AND wait_cycles>0").fetchone():
+            with db:
+                db.execute("""UPDATE preview_retry SET wait_cycles=wait_cycles-1
+                               WHERE attempts<3 AND wait_cycles>0""")
     return {"cycles": step, "stopped": True}

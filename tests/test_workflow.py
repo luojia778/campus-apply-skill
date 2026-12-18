@@ -17,6 +17,9 @@ import campus
 import jobs
 import ledger
 import workflow
+import runner
+import sourcing
+import webforms
 from test_webforms import contract, HOST
 
 
@@ -92,6 +95,120 @@ class Journal(unittest.TestCase):
         with patch("builtins.input", return_value="AUTHORIZE " + key[:12]):
             workflow.authorize(self.db, self.jid, key, 1)
         return key
+
+    def related(self, **updates):
+        entry = dict(self.item, title="虚构岗位甲", job_code="HIST-A", url=HOST + "/past")
+        entry.update(updates)
+        with self.db:
+            return jobs.ingest(self.db, [entry])["ids"][0]
+
+    def test_04_scoped_union_live_plan_and_changed_account(self):
+        key = self.fake_grant()
+        workflow.protect(self.db, self.related())
+        with self.assertRaisesRegex(ValueError, "Repeat preview"):
+            workflow.ready(self.db, self.jid, key)
+        fresh = workflow.preview(self.db, self.jid, self.form)["preview"]
+        plan = workflow.ready(self.db, self.jid, fresh)["plan"]
+        self.assertEqual(len(plan["local_choices"]), 1)
+        webforms.check_choices(plan, [("hist-a", "虚构岗位甲", "上海")])
+        with self.assertRaisesRegex(ValueError, "跨渠道"):
+            webforms.check_choices(plan, [("hist-b", "虚构岗位乙", "上海")])
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            webforms.check_choices(plan, [("hist-a", "虚构岗位乙", "上海")])
+        ledger.confirm(self.db, dict(self.profile, phone="00001"))
+        with self.assertRaisesRegex(ValueError, "账号"):
+            workflow.preview(self.db, self.jid, self.form)
+
+    def test_05_external_company_late_binding_legacy_reopen(self):
+        self.profile["preferences"]["max_choices"] = 1
+        key = self.fake_grant()
+        prior = self.related(company="")
+        with self.db:
+            self.db.execute("INSERT INTO applications VALUES(?, '', 'external',NULL,?,NULL,NULL)",
+                            (prior, ledger.stamp()))
+        original = tuple(workflow.one(self.db, prior))
+        self.assertEqual(self.related(), prior)
+        self.db.close()
+        db = ledger.connect(self.root)
+        self.addCleanup(db.close)
+        self.assertEqual(tuple(workflow.one(db, prior)), original)
+        self.assertEqual(workflow.company(db, prior), workflow.company(db, self.jid))
+        with self.assertRaisesRegex(ValueError, "limit"):
+            workflow.ready(db, self.jid, key)
+        self.assertEqual(workflow.preview(db, self.jid, self.form)["state"], "review")
+        with db:
+            db.execute("UPDATE applications SET company_key='其他单位' WHERE job_id=?", (prior,))
+        with self.assertRaisesRegex(ValueError, "归属冲突"):
+            workflow.choices(db, self.jid, self.profile)
+
+    def test_06_alt_source_conflict_revoke_preserve_and_review(self):
+        key = self.fake_grant()
+        changed = dict(self.item, url=HOST+"/other", jd="仅限硕士", open=False,
+                       requirements={"min_degree": "硕士"})
+        with self.db:
+            self.assertEqual(jobs.ingest(self.db, [changed, changed])["duplicates"], 1)
+        item = jobs.get(self.db, self.jid)
+        self.assertEqual(item["jd"], self.item["jd"])
+        self.assertEqual(item["conflicts"][0]["open"], False)
+        self.assertEqual(len(item["origins"]), 2)
+        self.assertEqual(jobs.screen(self.profile, item)["status"], "review")
+        self.assertFalse(workflow.permissions(self.db))
+        with self.assertRaises(ValueError):
+            workflow.ready(self.db, self.jid, key)
+        fields = {k: self.item[k] for k in ("title", "company", "city", "job_code", "jd", "requirements")}
+        text = " ".join(v for v in fields.values() if isinstance(v, str))
+        proof = sourcing.inspect_text(self.db, self.jid, item["url"], text, "user_text")["evidence"]
+        sourcing.resolve(self.db, self.jid, proof, fields)
+        saved = jobs.get(self.db, self.jid)
+        self.assertTrue(saved["source_history"])
+        self.assertNotIn("conflicts", saved)
+        self.assertEqual(jobs.screen(self.profile, saved)["status"], "eligible")
+        with self.db:
+            jobs.ingest(self.db, [dict(self.item, open=False)])
+        saved = jobs.get(self.db, self.jid)
+        self.assertNotIn("open", saved)
+        self.assertEqual(jobs.screen(self.profile, saved)["status"], "review")
+
+    def test_10_watch_transient_recovers_only_failed_preview(self):
+        original = workflow.resume.tailor
+        attempts = []
+        def unstable(*args):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise TimeoutError()
+            return original(*args)
+        with patch.object(workflow.resume, "tailor", side_effect=unstable), \
+                patch.object(runner.time, "sleep"), patch("builtins.print"), \
+                patch.object(workflow, "submit") as live:
+            runner.watch(self.db, self.root, cycles=8)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.db.execute("SELECT state FROM queue WHERE job_id=1").fetchone()[0], "simulated")
+        self.assertFalse(self.db.execute("SELECT 1 FROM preview_retry").fetchone())
+        live.assert_not_called()
+
+    def test_10_retry_budget_survives_restart_explicit_preview_releases_hold(self):
+        with patch.object(workflow.resume, "tailor", side_effect=TimeoutError()) as fn, \
+                patch.object(runner.time, "sleep"), patch("builtins.print"):
+            runner.watch(self.db, self.root, cycles=2)
+            self.db.close()
+            db = ledger.connect(self.root)
+            self.addCleanup(db.close)
+            runner.watch(db, self.root, cycles=12)
+            runner.watch(db, self.root, cycles=3)
+            self.assertEqual(fn.call_count, 3)
+        self.assertIn("手动", db.execute("SELECT reason FROM queue WHERE job_id=1").fetchone()[0])
+        self.assertEqual(workflow.preview(db, 1)["state"], "simulated")
+        self.assertFalse(db.execute("SELECT 1 FROM preview_retry").fetchone())
+
+    def test_10_live_timeout_never_retried(self):
+        self.fake_grant()
+        with patch.object(webforms, "live", side_effect=TimeoutError()) as live, \
+                patch.object(runner.time, "sleep"), patch("builtins.print"):
+            runner.watch(self.db, self.root, cycles=8, live=True)
+        live.assert_called_once()
+        self.assertFalse(self.db.execute("SELECT 1 FROM preview_retry").fetchone())
+        self.assertEqual(self.db.execute("SELECT state FROM queue WHERE job_id=?", (self.jid,)).fetchone()[0],
+                         "hold_live")
 
     def test_preflight_revocation_uses_fresh_connection(self):
         self.fake_grant()

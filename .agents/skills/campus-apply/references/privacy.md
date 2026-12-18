@@ -29,6 +29,8 @@ python scripts/campus.py status
 
 ## 保护范围
 
+公开岗位详情缓存、来源冲突记录与志愿中的岗位标识按岗位数据处理，在本地库中可见。请勿导入含个人资料的招聘页或带登录信息的链接。展示偏好不会清除资料库中的事实，也不会编辑上传原件。在本机向导启用加密后若草稿被另一窗口修改，请重新读取再合并。
+
 - 受保护的数据库内容使用 [AES-256-GCM](https://cryptography.io/en/latest/hazmat/primitives/aead/#cryptography.hazmat.primitives.ciphers.aead.AESGCM)。每次加密生成随机 12 字节 nonce，附加认证数据绑定用途及行标识。口令模式通过 [scrypt](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt) 派生密钥，每库随机 16 字节盐，参数为 N=131072、r=8、p=1，解锁需要约 128 MiB 内存。
 - 岗位、链接、队列状态、时间、记录摘要、授权状态及普通导出仍可见。不要把凭据或联系方式写进岗位、字段名称和链接。浏览器登录状态由独立浏览器目录保存，原始附件、旧导出、终端输出、截图和外部备份都需要另行保护。
 - 本地解锁后的进程可读取资料。Windows 同账号进程也可能调用 DPAPI。共用设备时应使用不同系统账号、限制目录权限并启用系统磁盘加密。仅在可信私人终端使用会显示完整资料的 `--private`。

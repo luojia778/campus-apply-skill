@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlsplit
 
 import webforms as web
+import resume
 from webforms import _require
 
 
@@ -162,7 +163,16 @@ _INVENTORY = r"""(root, w) => {
           section?.querySelector('legend,h2,h3,h4,[class*=section-title]')?.textContent || '';
         const group = e.closest('[class^=apply-fields-],[data-repeat],.experience-item');
         const step = e.closest(w.step + ',[role=tabpanel],[data-step]');
-        return {label, heading, name:e.name, type:e.type, locked:e.disabled,
+        const owners = [e.id, e.placeholder, e.getAttribute('aria-label'),
+          ...[...(e.labels || [])].map(l=>l.textContent)];
+        for(let p=e.parentElement;p;p=p.parentElement){
+            owners.push(p.id,p.className,p.getAttribute('aria-label'));
+            const h=p.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,[role=heading],[class*=section-title])');
+            if(h) owners.push(h.textContent);
+            if(p===root) break;
+        }
+        return {label, heading, owners:owners.filter(x=>typeof x==='string' && x),
+            name:e.name, type:e.type, locked:e.disabled,
             combo:e.getAttribute('role')==='combobox'||e.getAttribute('aria-haspopup')==='listbox'
                ||!!e.closest('.phoenix-select,.semi-select,[class*=sd-Select]'),
             required:e.required || e.getAttribute('aria-required')==='true' || /[*＊]/.test(label),
@@ -194,18 +204,28 @@ def _shape(page, adapter, mode):
         _require(0 <= step < info["steps"] and kind in {
             "file", "text", "textarea", "email", "number", "tel", "date", "month", "select-one"
         }, "控件类型或步骤未支持")
+        heading = _clean(field["heading"])
+        foreign = any(resume.third_party(t) for t in
+                      [name, label, heading, *field.get("owners", [])])
         if kind == "file":
+            _require(not foreign, "不可把本人附件用于他人信息栏")
             _require(label in _FILE and not files and not field["locked"], "仅支持单份本人简历附件")
             files[name] = dict(name=name, required=True, step=step)
             continue
         group = next((k for k, titles in _GROUPS.items() if _clean(field["heading"]) in titles), None)
-        if group and label in _DETAIL:
+        if foreign:
+            source = "manual"
+        elif group and label in _DETAIL:
             sub = _DETAIL[label]
             index = field["row"] if field["row"] is not None else 0
             source = f"{group}.{index}" + (f".{sub}" if sub else "")
         else:
             source = _SOURCES.get(label)
-        _require(source and source not in {s["source"] for s in fields.values()},
+        if (source in {"name", "phone", "email"} and heading and not re.search(
+                r"本人|个人|基本|联系(?:方式|信息)|求职者|应聘者|候选人|personal|applicant|basic|contact details",
+                heading, re.I)):
+            source = "manual"
+        _require(source and (source == "manual" or source not in {s["source"] for s in fields.values()}),
                  "存在未知或重复标签，请检查经历分组，改由本人处理")
         spec = dict(name=name, source=source, required=field["required"], step=step,
                     kind="combo" if field["combo"] else kind, max_length=field["limit"],
@@ -354,9 +374,13 @@ def discover(job, profile, user_dir, *, url, history_url, action, channel, mode,
             _go(page, target)
         code = _identity(page, target, job, profile, mode=mode, code=job.get("job_code"))
         _require(code, "请从官网职位详情补充职位编号")
+        displayed = resume.display_profile(profile)
+        if len(displayed.get("education", [])) != len(profile.get("education", [])):
+            _require(not web.complete_education_required(page.locator("body").inner_text()),
+                     "官网要求完整教育经历，请本人核对并调整展示范围")
         fields, files, steps, detected = _expand(
             page, policy, job, profile, mode, code, adapter, target,
-            {g: len(profile.get(g) or []) for g in _GROUPS})
+            {g: len(displayed.get(g) or []) for g in _GROUPS})
         _require(action or detected, "页面未明确提供提交接口，请本人核对后提供同源 POST 地址")
         _require(not action or not detected or action == detected, "官网提交地址与指定接口不同")
         history = {}
@@ -368,6 +392,7 @@ def discover(job, profile, user_dir, *, url, history_url, action, channel, mode,
             policy.documents.add(history["url"].partition("#")[0])
             _records(context.new_page(), job, form, dict(
                 account=profile.get("email", ""), phone=profile.get("phone"),
+                local_choices=profile.get("_local_choices", []),
                 max_choices=profile.get("preferences", {}).get("max_choices", 1)), True)
         if files:
             _require(attachment, "官网要求简历，请本人提供本地简历路径")
@@ -406,18 +431,18 @@ def validate(job, form, preview, mode):
 def _records(page, job, form, preview, before):
     url = form["history"]["url"]
     _go(page, url)
+    body = web.history_snapshot(page)
     _identity(page, url, job, preview, mode="history")
     adapter = form["adapter"]
-    body = page.locator("body").inner_text()
     counts = re.findall(r"(?:已完成的投递|投递记录|我的投递|我的申请|申请记录)\s*[(（]\s*(\d+)\s*[)）]", body)
     empty = re.search(r"还没有投递过任何职位|暂无投递记录|暂无申请记录|尚未投递职位", body)
     rows = page.locator(_WIDGETS[adapter]["row"] + ",tr:has(td),[role=row]:has([role=cell])")
     count = rows.count()
-    _require(((counts == [str(count)] and (not empty or not count)) or
-              (not counts and empty and not count)) and count <= 100
-             and not re.search(r"加载更多|下一页|继续投递|未完成的投递|待提交", body),
+    _require(((count and not empty and counts == [str(count)]) or
+              (not count and empty and counts in ([], ["0"]))) and count <= 100,
              "官网记录不完整，请本人核对投递历史")
     matches = []
+    remote = []
     for i in range(count):
         row = rows.nth(i)
         _require(row.is_visible(), "存在不可见的投递记录")
@@ -425,7 +450,7 @@ def _records(page, job, form, preview, before):
             "row => [...row.querySelectorAll('*')].filter(n=>n.getClientRects().length).map(n=>n.innerText)")}
         text = row.inner_text()
         code = form["code"]
-        has_code = re.search(r"(?<![A-Za-z0-9_-])" + re.escape(code) + r"(?![A-Za-z0-9_-])", text)
+        has_code = re.search(r"(?<![A-Za-z0-9_-])" + re.escape(code) + r"(?![A-Za-z0-9_-])", text, re.I)
         role = (job["title"] in parts or f"{job['title']}({code})" in parts
                 or f"{job['title']}（{code}）" in parts)
         city = job["city"] in parts
@@ -436,8 +461,29 @@ def _records(page, job, form, preview, before):
             refs = re.findall(r"(?:投递编号|回执编号|申请编号|申请单号|Application ID)\s*[:：]?\s*([A-Za-z0-9_-]{4,80})\b", text)
             _require(len(refs) == 1, "缺少唯一的回执编号")
             matches.append(refs[0])
+        if before:
+            values = row.evaluate("""row => ['code','title','city'].map(k=>{
+                const nodes=[...row.querySelectorAll('[data-job-'+k+'],.job-'+k)]
+                  .filter(n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible');
+                return nodes.length===1 ? nodes[0].innerText.trim() : '';
+            })""")
+            if not all(values):
+                # Unlabelled columns are only useful for an unambiguous known record.
+                known = [(r["code"], r["title"], r["city"]) for r in preview.get("local_choices", [])
+                         if r["code"] and r["code"] in {v.casefold() for v in parts}
+                         and r["title"] in parts and r["city"] in parts]
+                _require(len(known) == 1 and parts & web._SUBMITTED
+                         and all(not v or v.casefold() == k.casefold() for v, k in zip(values, known[0])),
+                         "无法核实官网岗位明细")
+                values = known[0]
+            other, title, location = values
+            _require(other.casefold() != code.casefold() and
+                     (title, location) != (job["title"], job["city"]), "官网存在相似记录，禁止重复投递")
+            remote.append((other.casefold(), title, location))
+    web.history_complete(page, body)
+    _identity(page, url, job, preview, mode="history")
     if before:
-        _require(count < preview["max_choices"], "已达本人志愿上限")
+        web.check_choices(preview, remote)
     else:
         _require(len(matches) == 1, "不能确认唯一的官网回执")
         return dict(verified=True, receipt=matches[0])
@@ -491,9 +537,13 @@ def _verified_value(node, spec, value):
 
 
 def _readback(root, form, preview, reopened=False):
+    _require(not preview.get("partial_education") or
+             not web.complete_education_required(root.page.locator("body").inner_text()),
+             "官网要求完整教育经历，请本人核对")
     expected = {}
     for name, spec in form["fields"].items():
         node = _node(root, name)
+        web._check_ownership(node)
         value = preview["values"].get(name, "")
         actual = _verified_value(node, spec, value)
         if not spec["locked"]:
@@ -512,12 +562,16 @@ def _readback(root, form, preview, reopened=False):
 def _fill_steps(page, job, form, preview, preflight):
     for step in range(form["steps"]):
         root = _shape_unchanged(page, form)
+        _require(not preview.get("partial_education") or
+                 not web.complete_education_required(page.locator("body").inner_text()),
+                 "官网要求完整教育经历，请本人核对")
         for name, spec in (form["fields"] | form["files"]).items():
             if spec["step"] != step:
                 continue
             _identity(page, form["url"], job, preview, mode=form["mode"], code=form["code"])
             node = _node(root, name)
             node.wait_for(state="visible")
+            web._check_ownership(node)
             _identity(page, form["url"], job, preview, mode=form["mode"], code=form["code"])
             web._check(preflight)
             if name in form["files"]:

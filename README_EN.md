@@ -4,13 +4,13 @@
 
 A Codex skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.2.0 is a local release candidate.** The default is an offline dry run. Each real write requires the applicant’s own approval and final confirmation. Public pages have been checked anonymously. Tests of website writes used synthetic forms. No live applications have been submitted as part of validation.
+**v0.2.1 is a local release candidate.** Offline previews are the default. Each write requires personal approval and final confirmation. This round used fictional data and simulated sites only. Public read-only observations date to v0.2.0. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
 
 ## Try it first
 
 > Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.2.0.html` from the distribution or ask Codex to generate a new report.
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.2.1.html` from the distribution or ask Codex to generate a new report.
 
 | Job | Outcome | Reason |
 | --- | --- | --- |
@@ -22,9 +22,11 @@ The demo runs three fictional jobs through the actual screening and preview code
 
 ## Installation
 
+For upgrades, stop the old foreground queue and back up the private data directory. Install into an empty project to avoid overwriting local changes. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
+
 Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-1. Verify `campus-apply-v0.2.0.zip` against `SHA256SUMS-v0.2.0.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.2.0.zip` source package instead.
+1. Verify `campus-apply-v0.2.1.zip` against `SHA256SUMS-v0.2.1.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.2.1.zip` source package instead.
 2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
 3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 
@@ -60,6 +62,7 @@ Ask for an offline browser startup check or use `doctor --check-browser msedge`.
 | --- | --- |
 | “Open the local editor so I can choose a DOCX file without sending contact details to chat.” | Review extracted fields and multiple education, internship and project entries locally |
 | “Look for software roles in Shanghai or Hangzhou. No travel and at most two choices per company.” | Update preferences without changing other approved facts. Changes invalidate existing grants |
+| “Keep my full history but show only the highest degree. Hide GPA and associate degrees.” | Set visibility on page three. Screening uses the full record. Required disclosures need review. Check original attachments separately |
 | “Use the public OfferPai campus page. You may enter Shanghai, bachelor’s degree and software engineering. Check one page, then resume later.” | Read dynamic cards and details in a separate guest session and checkpoint completed pages |
 | “Search the public index for Jinli and merge these two permitted result pages.” | Deduplicate sources and flag incomplete or approximate evidence |
 | “Review the official posting and prepare a 300-character introduction for the first job.” | Select relevant, complete facts within the confirmed limit |
@@ -67,6 +70,10 @@ Ask for an offline browser startup check or use `doctor --check-browser msedge`.
 | “Stop, revoke outstanding approvals and export the summary to a private location.” | Request a safe stop, clear pending authority and write a new file outside Git |
 
 ## Platform support and evidence
+
+- Local keyword and major checks can read the full JD and resume within a page. Changed cards invalidate cached details. Stable date labels allow up to six hours of reuse, other labels up to 15 minutes. Ask for a full refresh when needed.
+- Conflicting claims require review and invalidate prior approval. Local and portal choices count together per person and employer. Exact overlaps count once. Loading, partial or ambiguous history requires manual review.
+- Foreground offline previews can retry twice after transient interruptions. The remaining budget survives restarts. Site writes never retry automatically.
 
 | Capability | Evidence | Boundaries |
 | --- | --- | --- |

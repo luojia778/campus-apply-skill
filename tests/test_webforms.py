@@ -40,6 +40,39 @@ class FormsTest(unittest.TestCase):
         self.form = contract()
         self.plan = webforms.plan(self.profile, JOB, "", self.form)
 
+    def test_hidden_fields_and_unknown_ownership_never_fall_back(self):
+        profile = dict(self.profile, display=dict(show_gpa=False, show_associate=False),
+                       education=[dict(school="示例专科学校", degree="专科"), *self.profile["education"]])
+        fields = {"学校": dict(source="education.0.school"), "绩点": dict(source="gpa", required=True),
+                  "紧急联系人电话": dict(source="phone"), "邮件": dict(source="email", selector="#refereeEmail"),
+                  "电话": dict(source="phone"), "备用": dict(source="name", name="emergencyName")}
+        data = webforms.plan(profile, JOB, "", dict(fields=fields))
+        self.assertEqual(data["values"], {"学校": self.profile["education"][0]["school"],
+                                         "电话": self.profile["phone"]})
+        self.assertEqual(set(data["missing"]), {"紧急联系人电话", "邮件", "绩点", "备用"})
+        self.assertTrue(data["partial_education"])
+        self.assertTrue(profile["gpa"])
+
+    def test_generic_history_union_requires_complete_detail(self):
+        page = Mock()
+        page.locator.return_value.count.return_value = 1
+        page.locator.return_value.is_visible.return_value = True
+        page.locator.return_value.inner_text.return_value = "历史已加载"
+        page.evaluate.return_value = True
+        plan = dict(self.plan, local_choices=[dict(code="p1", city="上海", title="岗位甲", scoped=True)])
+        values = {".total": "1", ".city": "上海", ".title": "岗位乙", ".code": "P2"}
+        def records():
+            with patch.object(webforms, "_open"), patch.object(webforms, "_identity"), \
+                    patch.object(webforms, "_text", side_effect=lambda scope, key: values[key]):
+                webforms._records(page, JOB, self.form, plan, before=True)
+        with self.assertRaisesRegex(ValueError, "跨渠道"):
+            records()
+        values.update({".title": "岗位甲", ".code": "P1"})
+        records()
+        values[".total"] = "2"
+        with self.assertRaisesRegex(ValueError, "完整加载"):
+            records()
+
     def test_sample(self):
         form = asset("form")
         result = webforms.plan(self.profile, JOB, "项目概述", form)

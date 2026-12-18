@@ -14,7 +14,7 @@ import vault
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 
 def pack(value):
@@ -99,6 +99,13 @@ def connect(root, ask=None):
         job_id INTEGER PRIMARY KEY REFERENCES jobs(id), company_key TEXT NOT NULL,
         state TEXT NOT NULL, draft TEXT REFERENCES drafts(hash),
         started INTEGER, checked INTEGER, receipt TEXT);
+    CREATE INDEX IF NOT EXISTS by_employer ON applications(company_key);
+    CREATE TABLE IF NOT EXISTS external_scope(
+        job_id INTEGER PRIMARY KEY REFERENCES applications(job_id),
+        revision INTEGER REFERENCES profiles(revision), original TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS preview_retry(
+        job_id INTEGER PRIMARY KEY REFERENCES jobs(id), attempts INTEGER NOT NULL,
+        wait_cycles INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS centers(
         draft TEXT PRIMARY KEY REFERENCES drafts(hash), job_id INTEGER REFERENCES jobs(id),
         account TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL,
@@ -136,6 +143,16 @@ def connect(root, ask=None):
     CREATE TRIGGER IF NOT EXISTS new_profile AFTER INSERT ON profiles BEGIN
         UPDATE changes SET epoch=epoch+1;
     END;
+    CREATE TRIGGER IF NOT EXISTS choice_added AFTER INSERT ON applications BEGIN
+        UPDATE changes SET epoch=epoch+1;
+    END;
+    CREATE TRIGGER IF NOT EXISTS retry_new_input AFTER UPDATE ON jobs BEGIN
+        DELETE FROM preview_retry WHERE job_id=NEW.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS retry_clear AFTER INSERT ON queue
+    WHEN NEW.state <> 'hold' BEGIN
+        DELETE FROM preview_retry WHERE job_id=NEW.job_id;
+    END;
     CREATE TRIGGER IF NOT EXISTS preserve_center_pending BEFORE UPDATE ON queue
     WHEN OLD.state='center_verify_only' AND EXISTS(
         SELECT 1 FROM centers WHERE job_id=OLD.job_id AND state='center_verify_only')
@@ -148,6 +165,18 @@ def connect(root, ask=None):
         vault.attach(db, ask=ask)
         # Old grants have no action scope. Never apply a new version under prior consent.
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS journal_upgrades(version INTEGER PRIMARY KEY)")
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(201)").rowcount:
+                db.execute("DELETE FROM grants")
+                # Preserve previous employer reviews even on databases predating the flag.
+                ids = db.execute("""SELECT DISTINCT id FROM jobs JOIN events ON jobs.id=events.job_id
+                                    WHERE action='employer_reviewed'""").fetchall()
+                for (jid,) in ids:
+                    job = jobs.get(db, jid)
+                    job.pop("id")
+                    job["employer_reviewed"] = True
+                    db.execute("UPDATE jobs SET body=? WHERE id=?", (pack(job), jid))
             db.execute("DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)")
     except BaseException:
         db.close()
@@ -249,6 +278,7 @@ def confirm(db, profile, *, staged=None):
         body = vault.seal(db, f"profile:{revision}", pack(profile))
         db.execute("INSERT INTO profiles VALUES(?,?,?)", (revision, stamp(), body))
         db.execute("DELETE FROM onboarding")
+        db.execute("DELETE FROM preview_retry")
         db.execute("DELETE FROM grants")
         db.execute("""DELETE FROM queue WHERE job_id NOT IN (SELECT job_id FROM applications)
                       AND job_id NOT IN (SELECT job_id FROM centers WHERE state='center_verify_only')""")
@@ -291,6 +321,8 @@ def status(db):
     if pulse.get("state") == "active" and stamp() - pulse["pulse"] > 35:
         pulse["state"] = "stale"
     return {"version": VERSION, "worker": pulse,
+            "preview_retries": dict(db.execute("""SELECT CASE WHEN attempts<3 THEN 'waiting'
+                        ELSE 'paused' END AS phase,count(*) FROM preview_retry GROUP BY phase""")),
             "protection": vault.mode(db),
             "pending_profile": bool(db.execute("SELECT 1 FROM onboarding").fetchone()),
             "centers": dict(db.execute("SELECT state,count(*) FROM centers GROUP BY state")),

@@ -13,6 +13,11 @@
   "awards": [],
   "skills": [],
   "certificates": [],
+  "display": {
+    "show_gpa": true,
+    "show_associate": true,
+    "education": "all"
+  },
   "preferences": {
     "cities": [],
     "industries": [],

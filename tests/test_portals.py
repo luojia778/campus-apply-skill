@@ -207,7 +207,7 @@ class SyntheticPortals(unittest.TestCase):
                   this.remove()">添加</button>""")
         elif path == "/records":
             if not any(path in {"/apply", "/submit"} for path, _ in self.actions):
-                html = HEADER + "<p>暂无投递记录</p>"
+                html = HEADER + getattr(self, "history_html", "<p>暂无投递记录</p>")
             else:
                 css = {"beisen": "delivery-item", "feishu": "application-item",
                        "moka": "application-card"}[self.site]
@@ -248,6 +248,93 @@ class SyntheticPortals(unittest.TestCase):
     def prepare(self, **kwargs):
         form = web.discover(JOB, PROFILE, None, **kwargs)
         return JOB, form, web.plan(PROFILE, JOB, "虚构简介", form), None
+
+    @staticmethod
+    def history_row(title="测试岗位", city="上海", code="ROLE-A"):
+        return f"""<h2>我的投递（1）</h2><article class=delivery-item>
+            <span class=job-title>{title}</span><span class=job-city>{city}</span>
+            <span class=job-code>{code}</span><span>已投递</span></article>"""
+
+    def test_02_owner_blocks_beside_applicant(self):
+        self.page = HEADER + """<form method=post action=/apply>
+        <fieldset><legend>本人信息</legend>
+        <label>姓名<input name=applicant required></label>
+        <label>手机号<input name=mobile required></label></fieldset>
+        <fieldset><legend>紧急联系人</legend><label>姓名<input name=person required></label>
+        <label>手机号<input name=number required></label></fieldset>
+        <label>邮箱<input name=referenceEmail></label><button>确认投递</button></form>"""
+        args = self.prepare()
+        self.assertEqual(args[2]["values"], dict(applicant=PROFILE["name"], mobile=PROFILE["phone"]))
+        self.assertEqual(set(args[2]["missing"]), {"person", "number", "referenceEmail"})
+        with self.assertRaisesRegex(ValueError, "补齐"):
+            web.live(*args, Mock(), lambda: True, lambda: True)
+        self.assertFalse(self.actions)
+
+    def test_03_async_empty_then_same_role_no_post(self):
+        args = self.prepare(attachment=self.pdf)
+        existing = self.history_row(JOB["title"], JOB["city"], JOB["job_code"])
+        self.history_html = """<main>我的投递（0）正在加载 暂无投递记录</main>
+        <script>setTimeout(()=>{document.querySelector('main').innerHTML=%s},150)</script>""" % json.dumps(existing)
+        guard = Mock()
+        with self.assertRaisesRegex(ValueError, "相似记录"):
+            web.live(*args, guard, lambda: True, lambda: True)
+        self.history_html = """<main>我的投递（0）暂无投递记录</main>
+        <script>setTimeout(()=>{document.querySelector('main').innerHTML=%s},6000)</script>""" % json.dumps(existing)
+        with self.assertRaisesRegex(ValueError, "加载完成"):
+            web.live(*args, guard, lambda: True, lambda: True)
+        guard.assert_not_called()
+        self.assertFalse(self.actions)
+
+    def test_03_final_check_rejects_loading_partial_and_contradiction(self):
+        args = self.prepare(attachment=self.pdf)
+        guard = Mock()
+        def confirm():
+            self.history_html = "我的投递（0）正在加载 暂无投递记录"
+            return True
+        with self.assertRaisesRegex(ValueError, "加载"):
+            web.live(*args, guard, lambda: True, confirm)
+        for body in ("我的投递（0）", "我的投递（1）", "暂无投递记录 下一页",
+                     "暂无投递记录 加载失败", self.history_row()+"暂无投递记录",
+                     "<p aria-busy=true>暂无投递记录</p>"):
+            self.history_html = body
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                web.live(*args, guard, lambda: True, lambda: True)
+        guard.assert_not_called()
+        self.assertFalse(self.actions)
+
+    def test_04_distinct_choices_full_and_exact_overlap_can_apply(self):
+        args = self.prepare(attachment=self.pdf)
+        args[2]["local_choices"] = [dict(code="role-a", title="测试岗位", city="上海", scoped=True)]
+        guard = Mock(return_value=True)
+        self.history_html = self.history_row("另一岗", code="ROLE-B")
+        with self.assertRaisesRegex(ValueError, "跨渠道"):
+            web.live(*args, guard, lambda: True, lambda: True)
+        self.history_html = self.history_row(city="杭州")
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            web.live(*args, guard, lambda: True, lambda: True)
+        guard.assert_not_called()
+        self.assertFalse(self.actions)
+        self.history_html = self.history_row()
+        self.assertTrue(web.live(*args, guard, lambda: True, lambda: True)["verified"])
+        guard.assert_called_once()
+        self.assertEqual(len(self.actions), 1)
+
+    def test_03_loaded_empty_dynamic_history_and_remaining_quota(self):
+        self.history_html = """<section data-history-loaded=false>我的投递（0）暂无投递记录</section>
+            <script>setTimeout(()=>document.querySelector('section').dataset.historyLoaded='true',120)</script>"""
+        args = self.prepare(attachment=self.pdf)
+        self.history_html = self.history_row()
+        self.assertTrue(web.live(*args, lambda: True, lambda: True, lambda: True)["verified"])
+        self.assertEqual(len(self.actions), 1)
+
+    def test_full_education_notice_requires_review_if_filtered(self):
+        self.page = BEISEN.replace("<form", "<p>请填写完整教育经历</p><form")
+        hidden = dict(PROFILE, display={"show_associate": False},
+                      education=[*PROFILE["education"], dict(school="虚构学院", degree="大专")])
+        with self.assertRaisesRegex(ValueError, "完整教育"):
+            web.discover(JOB, hidden, None, attachment=self.pdf)
+        self.assertEqual(len(hidden["education"]), 3)
+        self.assertFalse(self.actions)
 
     def test_beisen_phoenix_multipart_and_receipt(self):
         args = self.prepare(attachment=self.pdf)

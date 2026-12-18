@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import resume
+
 
 _LABELS = {
     "姓名": "name", "真实姓名": "name", "手机": "phone", "手机号": "phone",
@@ -102,6 +104,8 @@ def plan(profile, job, tailored, form):
     if isinstance(form, dict) and "adapter" in form:
         import portals
         return portals.plan(profile, job, tailored, form)
+    original = profile
+    profile = resume.display_profile(original)
     allowed = {"channel", "url", "action", "account", "company", "city", "title", "code",
                "job_code", "form", "submit", "fields", "files", "history"}
     _require(isinstance(form, dict) and not form.keys() - allowed,
@@ -121,7 +125,12 @@ def plan(profile, job, tailored, form):
         _require(isinstance(field, dict) and not field.keys() - {
             "selector", "name", "source", "required", "max_length", "options"
         }, "请核对字段映射")
-        value = _value(profile, field.get("source", _LABELS.get(key, key)), tailored)
+        source = field.get("source", _LABELS.get(key, key))
+        if (source == "manual" or any(resume.third_party(str(part)) for part in
+                                     (key, field.get("selector", ""), field.get("name", "")))):
+            missing.append(key)
+            continue
+        value = _value(profile, source, tailored)
         if not value and not field.get("required", False):
             continue
         if (not value or len(value.encode("utf-16-le")) // 2 > field.get("max_length", 10000)
@@ -140,6 +149,7 @@ def plan(profile, job, tailored, form):
         except (OSError, ValueError, KeyError, TypeError):
             missing.append(key)
     return dict(values=values, files=documents, missing=missing,
+                partial_education=len(original.get("education", [])) != len(profile.get("education", [])),
                 max_choices=profile.get("preferences", {}).get("max_choices", 1),
                 account=profile.get("email", ""), platform=_platform(job.get("url", "")))
 
@@ -207,18 +217,75 @@ def _open(page, url, selector):
     page.locator("css=" + selector).wait_for(state="visible")
 
 
+def history_snapshot(page):
+    """Require a completed document, quiet network and stable visible history."""
+    page.wait_for_load_state("networkidle", timeout=5000)
+    def visible():
+        body = page.locator("body").inner_text()
+        _require(not re.search(
+            r"正在加载|加载中|加载更多|下一页|稍后再试|加载失败|获取失败|网络异常|系统错误|请求失败|"
+            r"没有权限|访问受限|继续投递|未完成的投递|待提交|正在查询|查询中|加载\.{2,}|"
+            r"\b(?:loading|load more|next page|try again|failed to load)\b", body, re.I),
+            "官网记录仍在加载、异常或分页不完整，禁止提交")
+        return body
+    first = visible()
+    page.wait_for_timeout(200)
+    _require(visible() == first, "官网记录发生变化，重新核对")
+    return first
+
+
+def history_complete(page, body, *, explicit=False):
+    _require(page.locator("body").inner_text() == body, "核对期间官网历史发生变化")
+    _require(page.evaluate("""explicit => document.readyState === 'complete' &&
+            (explicit || !document.scripts.length ||
+             [...document.querySelectorAll('[data-loaded=true],[data-history-loaded=true],'
+             + '[aria-busy=false]')].some(n=>n.getClientRects().length &&
+               /投递|申请/.test(n.innerText))) &&
+            ![...document.querySelectorAll('[aria-busy=true],[role=progressbar],.loading,.spinner,'
+              + '[data-loading=true],[data-loaded=false],a[rel=next],[aria-label="下一页"],'
+              + '.pagination,.semi-pagination,.ant-pagination')].some(
+            n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden')""", explicit) is True,
+             "官网记录尚无可靠的加载完成证据")
+
+
+def check_choices(plan, remote):
+    """Count the union for this applicant and employer. Only exact identities overlap."""
+    local = plan.get("local_choices", [])
+    cap = plan["max_choices"]
+    _require(len(remote) < cap and len(local) < cap, "已达本人志愿上限")
+    overlap = set()
+    for code, title, city in remote:
+        _require(code and title and city, "无法识别官网历史的岗位归属")
+        for item in local:
+            same_role = (title, city) == (item["title"], item["city"])
+            if item["code"] == code:
+                _require(same_role and code not in overlap and item.get("scoped", True),
+                         "志愿记录账号、编号或归属冲突")
+                overlap.add(code)
+            elif not item["code"] and same_role:
+                raise ValueError("本地历史缺少岗位编号，无法核对志愿重合")
+    _require(len({row[0] for row in remote}) == len(remote), "官网历史岗位编号重复，需核对")
+    _require(len(local) + len(remote) - len(overlap) < cap, "跨渠道合计已达本人志愿上限")
+
+
 def _records(page, job, form, plan, before):
     spec = form["history"]
     _open(page, spec["url"], spec["loaded"])
+    body = history_snapshot(page)
     _identity(page, spec["url"], job, form, plan, history=True)
     rows = page.locator("css=" + spec["row"])
-    _require(_text(page, spec["count"]) == str(rows.count()), "官网记录未完整加载")
+    _require(_text(page, spec["count"]) == str(rows.count()) and
+             not (rows.count() and re.search("暂无投递记录|暂无申请记录|尚未投递职位", body)),
+             "官网记录未完整加载")
+    remote = []
     matches = []
     for idx in range(rows.count()):
         row = rows.nth(idx)
-        same_code = _text(row, spec["job_code"]) == form["code"]
-        same_role = (_text(row, spec["title"]) == job["title"]
-                     and _text(row, spec["city"]) == job["city"])
+        code, title, city = (_text(row, spec[k]) for k in ("job_code", "title", "city"))
+        _require(row.is_visible() and code and title and city, "官网记录缺少可核对标识")
+        remote.append((code.casefold(), title, city))
+        same_code = code.casefold() == form["code"].casefold()
+        same_role = title == job["title"] and city == job["city"]
         if same_role or same_code:
             _require(not before, "已有相似投递记录，请人工核对")
             _require(same_role and same_code and _text(row, spec["status"]) in _SUBMITTED,
@@ -226,8 +293,13 @@ def _records(page, job, form, plan, before):
             receipt = _text(row, spec["reference"])
             _require(re.fullmatch(r"[A-Za-z0-9_-]{4,80}", receipt), "回执编号须人工核实")
             matches.append(receipt)
+    marker = _one(page, spec["loaded"])
+    explicit = bool(re.search(r"^(?:已加载|加载完成|全部加载完毕|loaded|complete)$",
+                              marker.inner_text().strip(), re.I))
+    history_complete(page, body, explicit=explicit)
+    _identity(page, spec["url"], job, form, plan, history=True)
     if before:
-        _require(rows.count() < plan["max_choices"], "官网历史已达本人志愿上限")
+        check_choices(plan, remote)
     else:
         _require(len(matches) == 1, "缺少唯一官网回执")
         return dict(verified=True, receipt=matches[0])
@@ -247,19 +319,44 @@ def _confirm(confirm, mode="apply"):
     _require(accepted is True, "未确认操作")
 
 
+def complete_education_required(text):
+    return bool(re.search(r"完整教育|全部教育|所有教育|所有学历|从(?:高中|大专|专科|本科)开始|"
+                          r"教育(?:经历|背景).{0,12}(?:填全|完整|不得遗漏)|full education history", text, re.I))
+
+
+def _check_ownership(node):
+    clues = node.evaluate("""el => {
+        const values = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'),
+            ...[...(el.labels || [])].map(l=>l.innerText)];
+        for(let p=el.parentElement;p;p=p.parentElement){
+            values.push(p.getAttribute('aria-label'),p.id,p.className);
+            const title=p.querySelector(':scope > :is(legend,h1,h2,h3,h4,h5,[role=heading])');
+            if(title) values.push(title.innerText);
+            if(p.matches('form,[role=form]')) break;
+        }
+        return values.filter(x=>typeof x==='string' && x);
+    }""")
+    _require(not any(resume.third_party(value) for value in clues), "第三方或归属不明的字段须由本人处理")
+
+
 def _fill(page, job, form, plan, preflight=None, payload=None):
     """Inspect the entire mapped form; without a callback, only read back."""
     scope = _one(page, form["form"])
+    _require(not plan.get("partial_education") or not complete_education_required(page.locator("body").inner_text()),
+             "该页面要求完整教育经历，请本人核对展示范围")
     controls = scope.locator("input:not([type=hidden]):not([type=submit]),textarea,select")
     fields = form["fields"] | form.get("files", {})
     _require(controls.count() == len(fields), "控件数量改变，请重新核对表单")
     _require(scope.evaluate("""form => form.tagName === 'FORM' && [...form.elements].every(
         el => form.contains(el) && el.type !== 'hidden' && el.closest('form') === form)"""),
         "存在未审阅的隐藏或外部控件")
+    for index in range(controls.count()):
+        _check_ownership(controls.nth(index))
     seen = set()
     for key, spec in fields.items():
         _identity(page, target_url(job, form), job, form, plan)
         node = _one(scope, spec["selector"])
+        _check_ownership(node)
         _require(node.evaluate("""el => Boolean(el.name && el.form && el.form === el.closest('form')
              && [...el.form.elements].filter(other => other.name === el.name).length === 1)"""),
                  "表单控件名称缺失、重复或不属于目标表单")

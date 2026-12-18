@@ -15,6 +15,31 @@ import discovery as d
 import jobs
 
 
+class FakeOffer:
+    """Synthetic public cards with stable detail URLs and adjustable ordering."""
+    applied = {}
+    notes = ()
+
+    def __init__(self, *descriptions):
+        self.cards = [dict(title=f"运营{i}", company="示例企业", city="上海",
+                           updated_label="12-01更新") for i in range(len(descriptions))]
+        self.descriptions = dict(zip((c["title"] for c in self.cards), descriptions))
+        self.opened = []
+
+    def open(self, remote):
+        self.remote = remote
+
+    def read(self, n):
+        return self.cards, True
+
+    def detail(self, index, item):
+        assert self.cards[index] == item
+        title = item["title"]
+        self.opened.append(title)
+        return dict(url=f"/jobs/{100 + list(self.descriptions).index(title)}",
+                    jd=self.descriptions[title])
+
+
 class Discovery(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
@@ -156,6 +181,145 @@ AI一键网申
         ]:
             self.assertFalse(d._allowed(SimpleNamespace(method=method, url=url, resource_type=kind)))
 
+    def search(self, reader, **filters):
+        with patch.object(d, "_browser", return_value=nullcontext(reader)):
+            return d.search(self.db, d.OFFER, checkpoint=self.db.commit, **filters)
+
+    def test_07_update_marker_changes_and_reset_refresh(self):
+        reader = FakeOffer("要求本科")
+        self.assertEqual(1, self.search(reader)["added"])
+        self.assertEqual("12-01更新", jobs.get(self.db, 1)["updated_label"])
+        second = self.search(reader)
+        self.assertEqual((1, 0), (second["cache_hits"], second["details"]))
+        reader.cards[0]["updated_label"] = "12-02更新"
+        reader.descriptions["运营0"] = "要求硕士"
+        pending = self.search(reader, details=0)
+        self.assertEqual((1, []), (pending["pending"], pending["ids"]))
+        self.assertEqual(1, self.search(reader)["updated"])
+        job = jobs.get(self.db, 1)
+        self.assertEqual(("12-02更新", "要求硕士"), (job["updated_label"], job["jd"]))
+        reader.descriptions["运营0"] = "要求博士"
+        self.assertEqual(1, self.search(reader, reset=True)["details"])
+        self.assertEqual("要求博士", jobs.get(self.db, 1)["jd"])
+        reader.descriptions["运营0"] = ""
+        self.assertEqual(1, self.search(reader, reset=True)["unknown"])
+        reader.descriptions["运营0"] = "要求本科"
+        self.assertEqual(1, self.search(reader)["details"])
+        self.assertEqual("要求本科", jobs.get(self.db, 1)["jd"])
+
+    def test_07_legacy_missing_label_and_expiry(self):
+        reader = FakeOffer("要求本科")
+        card = reader.cards[0]
+        del card["updated_label"]
+        old = d._entry(dict(card, url="/jobs/100", jd="旧详情"), d.OFFER)
+        jobs.ingest(self.db, [old])
+        with patch.object(d.time, "time", return_value=10000):
+            self.assertEqual(1, self.search(reader)["details"])
+            self.assertEqual(1, self.search(reader)["unmarked_hits"])
+        reader.descriptions["运营0"] = "要求硕士"
+        with patch.object(d.time, "time", return_value=10000 + d._UNMARKED_TTL):
+            self.assertEqual(1, self.search(reader)["details"])
+            self.assertEqual("要求硕士", jobs.get(self.db, 1)["jd"])
+        with patch.object(d.time, "time", return_value=9000):
+            self.assertEqual(1, self.search(reader)["details"])
+
+    def test_08_only_detail_contains_keyword_and_major(self):
+        reader = FakeOffer("负责采购。任职要求 软件工程专业", "负责销售。任职要求 软件工程专业",
+                           "负责采购。任职要求 软件工程专业")
+        reader.cards[2]["city"] = "北京"
+        filters = dict(keyword="采购", major="软件工程", city="上海")
+        stats = self.search(reader, **filters)
+        self.assertEqual({}, reader.remote)
+        self.assertEqual(["运营0", "运营1"], reader.opened)
+        self.assertEqual((1, 2, 0), (stats["added"], stats["filtered"], stats["unknown"]))
+        self.assertEqual("运营0", jobs.get(self.db, 1)["title"])
+        # A previously negative JD can match a new local query without network.
+        stats = self.search(reader, keyword="销售", city="上海", details=0)
+        self.assertEqual((1, 2, 0), (stats["added"], stats["cache_hits"], stats["details"]))
+
+    def test_08_progress_survives_restart_reordering_and_changed_card(self):
+        reader = FakeOffer("销售", "采购", "采购")
+        db_path = self.home/"progress.db"
+        with sqlite3.connect(db_path) as self.db:
+            jobs.init(self.db)
+            empty = self.search(reader, keyword="采购", details=0)
+            self.assertEqual((3, 3, 0), (empty["pending"], empty["unknown"], empty["filtered"]))
+            stats = self.search(reader, keyword="采购", details=1, pages=3)
+            self.assertEqual((2, 1, 1), (stats["pending"], stats["filtered"], stats["next_page"]))
+            self.assertFalse(stats["exhausted"])
+        self.db.close()
+        self.db = sqlite3.connect(db_path)
+        self.addCleanup(self.db.close)
+        reader.cards.reverse()
+        stats = self.search(reader, keyword="采购", details=1)
+        self.assertEqual((1, 1), (stats["pending"], stats["added"]))
+        reader.cards[2]["updated_label"] = "12-02更新"
+        reader.descriptions["运营0"] = "采购"
+        stats = self.search(reader, keyword="采购", details=2)
+        self.assertEqual((0, 2), (stats["pending"], stats["added"]))
+        self.assertTrue(stats["exhausted"])
+        self.assertEqual(["运营0", "运营2", "运营1", "运营0"], reader.opened)
+        self.assertEqual(3, len(jobs.all_jobs(self.db)))
+
+    def test_08_detail_priority_incomplete_evidence_and_remote_filter(self):
+        reader = FakeOffer("销售", "采购")
+        reader.cards[0]["company"] = "示例采购公司"
+        stats = self.search(reader, keyword="采购", details=1)
+        self.assertEqual(["运营1"], reader.opened)
+        self.assertEqual(2, stats["added"])
+        reader = FakeOffer("")
+        stats = self.search(reader, keyword="其他", reset=True)
+        self.assertEqual((0, 1), (stats["filtered"], stats["unknown"]))
+        reader.applied = {"keyword": "其他"}
+        stats = self.search(reader, keyword="其他", remote_filters=True, details=0)
+        self.assertEqual({"keyword": "其他"}, reader.remote)
+        self.assertEqual((0, 0), (stats["filtered"], stats["pending"]))
+
+    def test_08_local_files_with_missing_jd_do_not_claim_mismatch(self):
+        data = self.save("offer.csv", "公司,职位,更新标签\n示例,运营,12-03更新\n")
+        stats = d.search(self.db, d.OFFER, saved_pages=[data], keyword="采购")
+        self.assertEqual((1, 0, 0), (stats["unknown"], stats["filtered"], stats["pending"]))
+        summary = self.save("summary.html", '<article><a href="/jobs/101.html">运营</a>'
+                            '<p class="jl-summary">岗位摘要</p></article>')
+        stats = d.search(self.db, d.JINLI, saved_pages=[summary], keyword="采购")
+        self.assertEqual((1, 0), (stats["unknown"], stats["filtered"]))
+        self.assertFalse(d._match(dict(title="采购", company="运营", jd="示例"),
+                                  {"keyword": "购运"}, {}))
+
+    def test_partial_details_and_unavailable_fields_are_not_negative_evidence(self):
+        reader = FakeOffer("采购")
+        with patch.object(reader, "detail", return_value=dict(
+                jd="销售", url="/jobs/100", truncated=True)):
+            stats = self.search(reader, keyword="采购")
+            self.assertEqual((1, 0), (stats["unknown"], stats["filtered"]))
+        self.assertEqual(1, self.search(reader, keyword="采购")["details"])
+        reader.cards[0]["updated_label"] = "今天更新"
+        stats = self.search(reader, published_since="2026-01-01", keyword="采购")
+        self.assertEqual((0, 1, 0), (stats["details"], stats["unknown"], stats["pending"]))
+        self.assertEqual(1, self.search(reader)["details"])
+        self.assertEqual(1, self.search(reader)["unmarked_hits"])
+
+    def test_same_page_budget_and_following_page_interruption(self):
+        reader = FakeOffer("采购", "采购", "采购")
+        pages = [reader.cards[:2], reader.cards[2:]]
+
+        def read(n):
+            reader.cards = pages[n-1]
+            return reader.cards, n == len(pages)
+
+        with patch.object(reader, "read", side_effect=read):
+            config = dict(keyword="采购", pages=2, details=1)
+            self.assertEqual(1, self.search(reader, **config)["next_page"])
+            stats = self.search(reader, **config)
+            self.assertEqual((2, 1), (stats["next_page"], stats["pending"]))
+            with patch.object(reader, "detail", side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    self.search(reader, **config)
+            self.db.rollback()
+            stats = self.search(reader, **config)
+        self.assertEqual((1, 1, True), (stats["added"], stats["next_page"], stats["exhausted"]))
+        self.assertEqual(["运营0", "运营1", "运营2"], reader.opened)
+
     def test_committed_page_survives_interruption_and_filters_stay_local(self):
         class Reader:
             applied = {}
@@ -175,6 +339,28 @@ AI一键网申
         self.db.rollback()
         self.assertEqual(2, self.db.execute("SELECT page FROM search_cursors").fetchone()[0])
         self.assertEqual(1, len(jobs.all_jobs(self.db)))
+
+    @unittest.skipUnless(os.environ.get("CAMPUS_TEST_BROWSER"), "optional isolated browser")
+    def test_browser_local_keyword_in_detail_only(self):
+        html = (PAGE.replace("岗位职责 开发示例", "专业要求 软件工程专业 采购方向")
+                .replace("软件开发", "运营")
+                .replace("add(1);add(2);", "add(1);")
+                .replace('示例企业</span>', '示例企业</span>'
+                         '<span class="jobs-page__card-publish-time">12-02更新</span>'))
+
+        def offline(route):
+            if route.request.url == d.ENTRY[d.OFFER]:
+                route.fulfill(content_type="text/html; charset=utf-8", body=html)
+            elif route.request.url.endswith(d._LIST):
+                route.fulfill(content_type="application/json", body="[]")
+            else:
+                route.abort()
+
+        with patch.object(d, "_guard", offline):
+            stats = d.search(self.db, d.OFFER, keyword="采购", major="软件工程",
+                             channel=os.environ["CAMPUS_TEST_BROWSER"], details=1)
+        self.assertEqual((1, 1, []), (stats["details"], stats["added"], stats["remote_fields"]))
+        self.assertEqual("12-02更新", jobs.get(self.db, 1)["updated_label"])
 
     @unittest.skipUnless(os.environ.get("CAMPUS_TEST_BROWSER"), "optional isolated browser")
     def test_full_browser_select_scroll_detail_return(self):

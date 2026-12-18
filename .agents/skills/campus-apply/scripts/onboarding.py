@@ -37,12 +37,27 @@ def editable(db):
     return store.read(store.ASSETS/"blank.json"), 0, None
 
 
+def protect(db, method, base, previous):
+    """Rebind the editor to the same draft across a plain-to-encrypted migration."""
+    if editable(db)[1:] != (base, previous):
+        raise ValueError("资料或草稿已有更新，请先读取最新版本")
+    vault.enable(db, method, confirmed=True)
+    # The passphrase dialog may have allowed another editor to save. Verify
+    # the exact old body (including base) without replacing unsaved UI fields.
+    row = db.execute("SELECT body FROM onboarding WHERE slot=1").fetchone()
+    plain = vault.open_text(db, "onboarding:1", row[0]) if row else None
+    if base != revision(db) or previous != (store.digest(plain) if row else None):
+        raise ValueError("加密已启用，但资料或草稿已有更新，请重新打开并核对")
+    return store.digest(row[0]) if row else None
+
+
 def merge(profile, updates):
-    if not isinstance(updates, dict) or not isinstance(updates.get("preferences", {}), dict):
+    if not isinstance(updates, dict) or any(
+            not isinstance(updates.get(key, {}), dict) for key in ("preferences", "display")):
         raise ValueError("资料更新必须按字段指定")
     result = copy.deepcopy(profile)
     for key, value in updates.items():
-        if key == "preferences":
+        if key in ("preferences", "display"):
             result[key] = {**result.get(key, {}), **value}
         else:
             result[key] = value
@@ -53,12 +68,14 @@ def replace_resume(profile, path):
     # Import into a fresh set of personal fields. Carry only user preferences.
     result = resume.parse(store.local(path))
     result["preferences"] = copy.deepcopy(profile.get("preferences", {}))
+    result["display"] = resume.display_settings(profile)
     return result
 
 
 def describe(profile, base, token, *, private=False):
     result = {"base_revision": base, "draft_id": token, "confirmed": False,
-              "fields": [k for k, v in profile.items() if v and k != "preferences"],
+              "fields": [k for k, v in profile.items() if v and k not in ("preferences", "display")],
+              "display": resume.display_settings(profile),
               "counts": {k: len(profile.get(k, [])) for k in
                          ("education", "projects", "internships", "skills", "awards", "certificates")},
               "check": [k for k in ("name", "degree", "major", "graduation_year", "education",

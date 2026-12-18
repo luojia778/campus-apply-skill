@@ -1,5 +1,6 @@
 """Local handoff between discovery, employer review, profile editor and worker."""
 from contextlib import redirect_stdout
+import importlib.util
 import io
 import json
 import os
@@ -20,6 +21,7 @@ import ledger
 import onboarding
 import runner
 import sourcing
+import vault
 import workflow
 
 
@@ -75,6 +77,86 @@ class Local(unittest.TestCase):
         self.cmd("discard-profile", proposed["draft_id"])
         self.assertEqual(self.cmd("profile", "--private")["profile"]["name"], "演示同学")
 
+    def test_third_party_import_requires_own_contacts_in_preview(self):
+        path = self.root / "contact.txt"
+        path.write_text("姓名：虚构申请者\n紧急联系人姓名：示例他人 | 电话：00000 | 邮箱：other@example.invalid\n"
+                        "学历：本科\n专业：计算机科学与技术\n毕业年份：2027\n英语：CET-4", encoding="utf-8")
+        draft = workflow.resume.parse(path)
+        self.assertFalse(draft["email"] or draft["phone"])
+        preview = workflow.prepare(1, draft, self.jobs[0], ledger.read(ROOT/"assets/form.json"), 500)
+        self.assertEqual(preview["screening"]["status"], "eligible")
+        self.assertCountEqual(preview["plan"]["missing"], ["邮箱", "联系电话"])
+        self.assertNotIn("other@example.invalid", json.dumps(preview))
+
+    def test_display_partial_update_and_reimport(self):
+        onboarding.stage(self.db, {"name": "虚构同学", "display": {"show_gpa": False}}, allow_plain=True)
+        onboarding.stage(self.db, {"display": {"education": "highest"}}, allow_plain=True)
+        replacement = self.root/"new.txt"
+        replacement.write_text("姓名：示例同学\n绩点：3.8", encoding="utf-8")
+        draft = onboarding.stage(self.db, resume_path=replacement, replace=True, allow_plain=True)
+        self.assertEqual(draft["display"], dict(show_gpa=False, show_associate=True, education="highest"))
+        onboarding.accept(self.db, draft["draft_id"])
+        profile = ledger.current(self.db)[1]
+        self.assertEqual(profile["display"], draft["display"])
+        self.assertEqual(profile["gpa"], "3.8")
+        self.assertFalse(workflow.resume.display_profile(profile)["gpa"])
+
+    def _mock_editor(self):
+        onboarding.stage(self.db, {"name": "虚构旧草稿"}, allow_plain=True)
+        editor = desktop.Editor.__new__(desktop.Editor)
+        editor.db, editor.home = self.db, self.root
+        self.db._ask = lambda _: "synthetic local test only"
+        editor.ui, editor.window = Mock(), Mock()
+        editor.ui.box.askokcancel.return_value = editor.ui.review.return_value = True
+        editor.show, editor.capture = Mock(), Mock()
+        editor.data, editor.base, editor.key = onboarding.editable(self.db)
+        editor.data["name"] = "虚构窗口修改"
+        return editor
+
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "optional passphrase protection")
+    def test_editor_migrates_draft_and_keeps_unsaved_changes(self):
+        editor = self._mock_editor()
+        old = editor.key
+        editor.secure("passphrase")
+        self.assertEqual(vault.mode(self.db), "passphrase")
+        self.assertNotEqual(old, editor.key)
+        self.assertEqual(editor.key, onboarding.editable(self.db)[2])
+        self.assertEqual(onboarding.editable(self.db)[0]["name"], "虚构旧草稿")
+        with self.assertRaises(ValueError):
+            onboarding.accept(self.db, old)
+        editor.commit()
+        editor.ui.box.showerror.assert_not_called()
+        self.assertEqual(ledger.current(self.db)[1]["name"], "虚构窗口修改")
+        self.assertEqual(editor.result["revision"], 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "optional passphrase protection")
+    def test_conflict_while_setting_passphrase_cannot_overwrite_external_draft(self):
+        editor = self._mock_editor()
+        old = editor.key
+        other = ledger.connect(self.root)
+        self.addCleanup(other.close)
+        def ask(_):
+            if onboarding.editable(other)[2] == old:
+                onboarding.stage(other, {"name": "虚构外部修改"}, allow_plain=True)
+            return "synthetic local test only"
+        self.db._ask = ask
+        editor.secure("passphrase")
+        self.assertEqual(vault.mode(self.db), "passphrase")
+        editor.ui.box.showerror.assert_called_once()
+        self.assertEqual(editor.key, old)
+        editor.commit()
+        self.assertEqual(editor.ui.box.showerror.call_count, 2)
+        self.assertEqual(onboarding.revision(self.db), 0)
+        self.assertEqual(onboarding.editable(self.db)[0]["name"], "虚构外部修改")
+
+    def test_changed_revision_cannot_rebind_editor(self):
+        editor = self._mock_editor()
+        ledger.confirm(self.db, {"name": "虚构外部确认"})
+        editor.secure("passphrase")
+        self.assertEqual(vault.mode(self.db), "plain")
+        editor.ui.box.showerror.assert_called_once()
+        self.assertEqual(ledger.current(self.db)[1]["name"], "虚构外部确认")
+
     def test_plain_file_requires_acknowledgment_and_intro_adapts_to_actual_control(self):
         path = self.root/"synthetic.txt"
         path.write_text("姓名：虚构同学", encoding="utf-8")
@@ -103,6 +185,9 @@ class Local(unittest.TestCase):
             editor.show(1)
             editor.show(2)
             editor.controls["cities"].insert(0, "示例市、测试市")
+            editor.controls["show_gpa"].set("隐藏")
+            editor.controls["show_associate"].set("隐藏")
+            editor.controls["education"].set("仅最高学历")
             editor.show(3)
             editor.show(0)
             ui.review, ui.box = Mock(return_value=True), Mock()
@@ -113,6 +198,7 @@ class Local(unittest.TestCase):
         data = ledger.current(self.db)[1]
         self.assertEqual([v["name"] for v in data["projects"]], ["项目一", "项目二"])
         self.assertEqual(data["preferences"]["cities"], ["示例市", "测试市"])
+        self.assertEqual(data["display"], dict(show_gpa=False, show_associate=False, education="highest"))
 
     def test_public_index_local_screening_and_aliases(self):
         with patch.object(discovery, "_browser") as browser, patch.object(jobs, "_read") as fetch:

@@ -271,7 +271,7 @@ def resolve(db, jid, proof, details):
         if not before.get("listing_only") and before["url"] != row["url"]:
             item["source_url"] = before["url"]
         result = (jobs.resolve_listing(db, jid, item) if before.get("listing_only")
-                  else jobs.ingest(db, [item]))
+                  else jobs.ingest(db, [item], reviewed=True))
         _check(result["ids"] == [jid] and not result["invalid"], "岗位归属冲突，请检查编号和主体")
         after = jobs.get(db, jid)
         _check(after["url"] == row["url"] and after.get("requirements") == details["requirements"]

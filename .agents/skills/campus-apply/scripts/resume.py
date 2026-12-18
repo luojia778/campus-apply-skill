@@ -1,8 +1,10 @@
 """Local draft extraction and extractive résumé tailoring. Never confirms a draft."""
 from __future__ import annotations
 
+import copy
 import json
 import re
+import unicodedata
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -45,7 +47,9 @@ _OTHER_SECTION = re.compile(
     r"(?:自我评价|个人简介|求职意向|家庭(?:情况|信息|成员)|基本信息|个人信息|其他信息|"
     r"联系方式|社团活动|兴趣爱好|推荐人|References?|Summary|About me)(?:\s*[:：].*)?$", re.I
 )
-_DEGREE = re.compile(r"专科|大专|本科|学士|硕士(?:研究生)?|博士(?:研究生)?|研究生|Bachelor|Master|PhD", re.I)
+_ASSOCIATE = r"专科|大专|高职|Associate(?:['’]s)?(?: Degree)?"
+_DEGREE = re.compile(_ASSOCIATE + r"|本科|学士|硕士(?:研究生)?|博士(?:研究生)?|研究生|Bachelor|Master|PhD", re.I)
+DISPLAY_DEFAULTS = {"show_gpa": True, "show_associate": True, "education": "all"}
 _EMAIL = re.compile(r"(?<![\w.+-])[a-zA-Z0-9_.+-]{1,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 _DATE = r"(?:19|20)\d\d(?:[-./年](?:1[0-2]|0?[1-9])月?)?"
 _RANGE = re.compile(rf"({_DATE})\s*(?:至|[-—–~～])\s*({_DATE}|至今|现在|present)", re.I)
@@ -136,25 +140,79 @@ def _entry(section, line, rows):
         rows.append(row)
 
 
+# Match labels, section titles and form identifiers, including camelCase keys.
+_THIRD = re.compile(
+    r"(?:紧急|应急|备用)\s*(?:联[系络]|电话|手机|邮箱)|联[系络]人|"
+    r"家庭(?:情况|信息|成员|关系)|第三方联系人|"
+    r"家属|亲属|家长|监护人|配偶|父亲|母亲|父母|推荐人|内推人|证明人|推荐老师|"
+    r"emergency|(?:urgent|emergent)[\s_.-]*contact|contact[\s_.-]*person|"
+    r"next[\s_.-]*of[\s_.-]*kin|family[\s_.-]*(?:members?|contacts?|info|phone)|"
+    r"(?<![a-z])(?:parents?|relatives?|father|mother|guardian|spouse|references?|referee|"
+    r"referrer|recommender|recommendation)", re.I)
+_OWNER = re.compile(
+    rf"(?P<other>{_THIRD.pattern})|"
+    r"(?<!\w)(?P<self>(?:本人|应聘者|应聘人|求职者|申请人|个人)"
+    r"(?=\s*(?:信息|资料|姓名|电话|手机|邮箱|联系|电子邮箱|[:：]|$))|基本信息|"
+    r"(?:applicant|candidate|personal details)(?=\s|[:：]|$))"
+    r"\s*(?:信息|资料)?\s*[:：]?\s*", re.I)
+
+
+def third_party(text):
+    """Conservative role check shared by résumé import and form matching."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", normalized)
+    return bool(_THIRD.search(normalized) or _THIRD.search(re.sub(r"[\s_.-]+", "", normalized)))
+
+
 def _candidate_lines(text):
     """Avoid treating a referee, relative or emergency contact as the applicant."""
     private_block = False
+    inline_contact = False
     for raw in text.splitlines():
         line = raw.strip().lstrip("#").strip()
         if not line:
             continue
-        if re.match(r"^(?:家庭(?:情况|信息|成员)|紧急联系人|证明人|推荐人|"
-                    r"family members?|references?|emergency contacts?)(?:\s*[:：]|$)", line, re.I):
+        if _HEADER.fullmatch(line):
+            private_block = False
+            inline_contact = False
+        # A bare phone/email may still belong to a preceding third-party heading.
+        # Split a mixed line at explicit owner changes *before* parsing labels.
+        start = 0
+        for owner in _OWNER.finditer(line):
+            fragment = line[start:owner.start()].strip(" \t|｜，,；;")
+            # A suffix such as "phone (referee)" qualifies the preceding
+            # field. Drop ambiguous text instead of treating it as the owner.
+            suffix = owner["other"] and fragment.endswith(("（", "(", "[", "【"))
+            if fragment and not private_block and not suffix and _safe_fragment(fragment):
+                yield fragment
+            private_block = bool(owner["other"])
+            inline_contact = False
+            yield "其他信息" if private_block else "个人信息"
+            start = owner.end()
+        fragment = line[start:].strip(" \t|｜，,；;")
+        if private_block:
+            # A standalone family heading owns its whole section. After an
+            # inline contact allow separate academic labels, but never resume
+            # importing contacts until an explicit owner or section change.
+            tags = list(_TAG.finditer(fragment))
+            if start:
+                inline_contact = any(t.lastgroup in ("email", "phone") for t in tags)
+            elif (inline_contact and tags and tags[0].start() == 0 and
+                  all(t.lastgroup in ("degree", "major", "graduation_year", "school", "english")
+                      for t in tags) and not _EMAIL.search(fragment) and
+                  not re.search(r"\d{7}", fragment) and _safe_fragment(fragment)):
+                yield fragment
+        elif third_party(fragment):
             private_block = True
             yield "其他信息"
-            continue
-        if _HEADER.fullmatch(line) or re.fullmatch(r"(?:基本信息|个人信息|联系方式)[:：]?", line):
-            private_block = False
-        if private_block or re.search(
-                r"(?:身份证|家庭住址|证件编号|紧急联系人|家属|监护人|父亲|母亲|推荐人|证明人|"
-                r"密码|验证码|access[_ -]?token|api[_ -]?key|password)\s*[:：=号]", line, re.I):
-            continue
-        yield line
+        elif fragment and _safe_fragment(fragment):
+            yield fragment
+
+
+def _safe_fragment(line):
+    return not third_party(line) and not re.search(
+        r"(?:身份证|家庭住址|证件编号|密码|验证码|access[_ -]?token|api[_ -]?key|password)\s*[:：=号]",
+        line, re.I)
 
 
 def parse(path) -> dict:
@@ -206,8 +264,10 @@ def parse(path) -> dict:
     # Only look for unlabeled contacts in the header, not project descriptions.
     header = []
     for line in lines[:15]:
-        if _HEADER.fullmatch(line) or line == "其他信息":
+        if _HEADER.fullmatch(line):
             break
+        if line == "其他信息":
+            continue
         header.append(line)
     contacts = "\n".join(header)
     if not labels["email"]:
@@ -223,7 +283,7 @@ def parse(path) -> dict:
         for key in ("major", "degree"):
             if not labels[key]:
                 profile[key] = profile["education"][0].get(key, "")
-    if not any(value for key, value in profile.items() if key != "preferences"):
+    if not any(value for key, value in profile.items() if key not in ("preferences", "display")):
         raise ValueError("未识别到明确的简历字段，请检查标签或使用空白模板手动录入")
     return profile
 
@@ -256,6 +316,10 @@ def validate(profile) -> list[str]:
             and all(isinstance(s, str) for s in r.values()) for r in rows
         ):
             errors.append(f"{key} 应按模板填写多段经历")
+    try:
+        display_settings(profile)
+    except ValueError as exc:
+        errors.append(str(exc))
     pref = profile.get("preferences", {})
     if not isinstance(pref, dict) or pref.keys() - blank["preferences"].keys():
         errors.append("preferences 应按模板填写")
@@ -275,6 +339,67 @@ def validate(profile) -> list[str]:
     return errors
 
 
+def display_settings(profile):
+    settings = profile.get("display", {})
+    if not isinstance(settings, dict) or settings.keys() - DISPLAY_DEFAULTS.keys():
+        raise ValueError("display 应按模板填写")
+    settings = {**DISPLAY_DEFAULTS, **settings}
+    if any(type(settings[key]) is not bool for key in ("show_gpa", "show_associate")):
+        raise ValueError("show_gpa 和 show_associate 应为 true 或 false")
+    if settings["education"] not in ("all", "highest"):
+        raise ValueError("education 应为 all 或 highest")
+    return settings
+
+
+def _level(degree):
+    for i, pattern in enumerate((_ASSOCIATE, r"本科|学士|Bachelor", r"硕士|Master", r"博士|Ph\.?D"), 1):
+        if re.search(pattern, degree, re.I):
+            return i
+    return 0
+
+
+def display_profile(profile):
+    """Build a separate view for optional résumé content. Screen on the full record."""
+    settings = display_settings(profile)
+    view = copy.deepcopy(profile)
+    rows = view.get("education", [])
+    if settings["education"] == "highest" and rows:
+        levels = [_level(row.get("degree", "")) for row in rows]
+        if not all(levels):
+            raise ValueError("仅展示最高学历前，请核对每段教育经历的学历")
+        highest = max(levels)
+        rows[:] = [row for row, level in zip(rows, levels) if level == highest]
+        if view.get("degree") and _level(view["degree"]) != highest:
+            raise ValueError("最高学历与教育经历不一致，请人工核对")
+    suppress = []
+    if not settings["show_associate"]:
+        suppress.append(r"专科|大专|高职|Associate(?:['’]s)? Degree")
+        rows[:] = [row for row in rows if _level(row.get("degree", "")) != 1
+                   and not re.search(suppress[-1], " ".join(row.values()), re.I)]
+        if _level(view.get("degree", "")) == 1:
+            view.update(degree="", major="", gpa="", graduation_year=None)
+    if not settings["show_gpa"]:
+        suppress.append(r"G[\s.]*P[\s.]*A|绩点|grade point average")
+        view["gpa"] = ""
+        for row in rows:
+            row.pop("gpa", None)
+    if suppress:
+        # Omit whole labelled free-text claims instead of rewriting their meaning.
+        hidden = re.compile("|".join(suppress), re.I)
+        for group in _ROWS:
+            for row in view.get(group, []):
+                for key, value in list(row.items()):
+                    if hidden.search(value):
+                        del row[key]
+        for key in _LISTS:
+            if key in view:
+                view[key] = [value for value in view[key] if not hidden.search(value)]
+        for key in ("english", "major", "degree"):
+            if hidden.search(view.get(key, "")):
+                view[key] = ""
+    return view
+
+
 def _terms(text):
     tokens = set(re.findall(r"[a-z][a-z0-9.+#-]*", text.lower()))
     for word in re.findall(r"[\u4e00-\u9fff]+", text):
@@ -286,6 +411,7 @@ def tailor(profile, job, limit: int = 500) -> str:
     """Rank whole facts from a reviewed profile. Respect HTML UTF-16 limits."""
     if type(limit) is not int or limit < 1:
         raise ValueError("字数限制应为正整数")
+    profile = display_profile(profile)
     title, jd = (_terms(job.get(k) or "") for k in ("title", "jd"))
 
     def score(value):

@@ -126,7 +126,25 @@ def card_key(job):
     return "card:" + hashlib.sha256(_json([platform, *_keys(job)[:3]]).encode()).hexdigest()
 
 
-def _store(db, job, *, binding=None):
+def _disagrees(old, incoming):
+    if incoming.get("listing_only") or (not old.get("jd") and not old.get("company") and
+                                        not old.get("job_code") and not old.get("requirements")):
+        return False
+    for i in (1, 2):
+        a, b = _keys(old)[i], _keys(incoming)[i]
+        if a and b and a != b:
+            return True
+    for key in ("jd", "requirements", "open", "deadline", "major", "degree", "cohort",
+                "location", "company_type", "travel", "salary"):
+        if key not in incoming or incoming[key] == "":
+            continue
+        if incoming[key] != old.get(key) and (key in old or key in {
+                "requirements", "open", "deadline", "degree", "major", "cohort"}):
+            return True
+    return False
+
+
+def _store(db, job, *, binding=None, reviewed=False):
     company, title, city, code = _keys(job)
     if job.get("listing_only"):
         links = {card_key(job)}
@@ -161,11 +179,36 @@ def _store(db, job, *, binding=None):
         origins = old["origins"]
         if origin not in origins:
             origins = origins + [origin]
-        # Keep a resolved employer URL when a later refresh sees a listing stub.
+        # A new URL is evidence, not permission to replace verified facts.
         resolved = old.get("listing_only") and not job.get("listing_only")
-        if resolved or _link_key(job["url"]) == _link_key(old["url"]) or (
+        same = _link_key(job["url"]) == _link_key(old["url"])
+        if reviewed:
+            history = old.get("source_history", []).copy()
+            for prior in [_clean(old), *old.get("conflicts", [])]:
+                if prior != job and prior not in history:
+                    history.append(prior)
+            result = dict(job, employer_reviewed=True)
+            if prev_code and not code:
+                result["job_code"] = old["job_code"]
+            if history:
+                result["source_history"] = history
+        elif (old.get("employer_reviewed") and not same and job in old.get("source_history", [])):
+            result = old.copy()
+        elif (not resolved and (not same or old.get("employer_reviewed") or old.get("conflicts"))
+              and _disagrees(old, job)):
+            result = old.copy()
+            conflicts = old.get("conflicts", [])
+            if job not in conflicts:
+                result["conflicts"] = [*conflicts, job]
+        elif old.get("employer_reviewed") or old.get("conflicts"):
+            result = old.copy()
+            if code and not prev_code:
+                result["job_code"] = job["job_code"]
+        elif resolved or same or (
                 _platform(_url(old["url"]).hostname) and not _platform(_url(job["url"]).hostname)):
             result = {**old, **{k: v for k, v in job.items() if v != ""}}
+            if "updated_label" not in job:
+                result.pop("updated_label", None)
             if resolved:
                 result.pop("listing_only", None)
             changed = any(old.get(field) != result.get(field)
@@ -177,11 +220,11 @@ def _store(db, job, *, binding=None):
             if code and not prev_code:
                 result["job_code"] = job["job_code"]
         result["origins"] = origins
-        if result == old:
-            return "duplicates", jid
-        db.execute("UPDATE jobs SET body=?,company_key=?,title_key=?,city_key=?,code=? WHERE id=?",
-                   (_json(result), *_keys(result), jid))
-        kind = "updated"
+        kind = "duplicates"
+        if result != old:
+            db.execute("UPDATE jobs SET body=?,company_key=?,title_key=?,city_key=?,code=? WHERE id=?",
+                       (_json(result), *_keys(result), jid))
+            kind = "updated"
     else:
         job["origins"] = [origin]
         jid = db.execute("""INSERT INTO jobs(body,company_key,title_key,city_key,code)
@@ -196,14 +239,14 @@ def _stats():
     return {"added": 0, "updated": 0, "duplicates": 0, "invalid": 0}
 
 
-def ingest(db, jobs):
+def ingest(db, jobs, *, reviewed=False):
     if not isinstance(jobs, list):
         raise ValueError("需要岗位数组")
     stats = _stats()
     seen = {}
     for item in jobs:
         try:
-            kind, jid = _store(db, _clean(item))
+            kind, jid = _store(db, _clean(item), reviewed=reviewed)
         except (ValueError, TypeError):
             stats["invalid"] += 1
             continue
@@ -236,7 +279,7 @@ def resolve_listing(db, jid, item):
             options = [_norm(c).removesuffix("市") for c in re.split(separator, old["city"])]
             if options.count(city) != 1:
                 raise ValueError("工作城市冲突或存在歧义")
-        kind, matched = _store(db, target, binding=int(jid))
+        kind, matched = _store(db, target, binding=int(jid), reviewed=True)
     except (ValueError, TypeError):
         stats["invalid"] = 1
         return dict(stats, ids=[])
@@ -350,7 +393,9 @@ def screen(profile, job):
     if wanted.get("salary") and (type(job.get("salary")) is not int or
                                  job["salary"] < wanted["salary"]):
         preferences.append("月薪低于期望或未披露")
-    return {"status": "rejected" if reject else "review" if review else "eligible",
+    if job.get("conflicts"):
+        review.insert(0, "不同来源的岗位事实冲突，请重新核对官网")
+    return {"status": "review" if job.get("conflicts") else "rejected" if reject else "review" if review else "eligible",
             "reasons": reject + review, "preferences": preferences,
             "optional": job.get("optional", [])}
 
@@ -459,7 +504,7 @@ def _read(url):
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError("仅允许公开网络源")
-    request = Request(url, headers={"User-Agent": "CampusApply/0.2 (public job search)"})
+    request = Request(url, headers={"User-Agent": "CampusApply/0.2.1 (public job search)"})
     with build_opener(_DirectOnly()).open(request, timeout=12) as response:
         payload = response.read(2_000_001)
         if len(payload) > 2_000_000:

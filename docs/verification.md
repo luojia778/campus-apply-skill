@@ -1,41 +1,242 @@
-# Campus Apply v0.2.0 验收记录
+# Campus Apply v0.2.1 验收记录
 
-验证日期为 2026-12-18 UTC。代码与运行数据隔离。测试简历、历史、账号、申请、附件和回执均为虚构，浏览器写入试验只使用本机合成响应。公开招聘网页的单独只读观察不使用用户资料。
+2026-12-19（北京时间） · Windows · 本地候选版 · 基线 `46ddaeb`。本轮只用虚构资料、临时目录和本机合成站点。**未做真实招聘站只读访问、登录、保存、上传或投递。** v0.2.0 的历史观察列在文末，仅供了解验证范围。
 
-## 自动化测试
+## 外部检查与判断
 
-从 Git 暂存区提取 53 个审核文件到空目录，使用全新 Windows Python 3.11.9 虚拟环境和本地 wheel 离线安装。依赖检查通过，主要版本为 Playwright 1.66.1、cryptography 51.0.1、pypdf 7.4.1、PyYAML 6.0.5。官方 `quick_validate.py` 通过。测试完成后副本没有额外文件，未建立默认求职资料库。
+原检查包 SHA-256 为 `8b36983591394175655bde77931a48fd8d7a36757569f6d0d27cb49291622e2e`。逐项检查路径、大小与类型，包内仅一个 `campus_apply_checks.py`，脚本 SHA-256 为 `ebf5e7530b73d1b2adf7e809d4fd239b560f09e46dbec1281186c74d72c7cacf`。脚本执行被测公开代码与两个测试模块，使用内存库、临时文件、虚构资料和模拟页面，安装审计钩子拦截常用联网与启动进程调用。未发现下载、读取私人库或向外传输的逻辑。审计钩子本身不能替代可信的被测源码和隔离目录。
 
-**Chrome 和 Edge 各自在干净副本中通过同一套 96 项测试，均跳过 0 项。** Chrome 用时 66.153 秒，Edge 用时 67.386 秒。下表按用例统计，两个浏览器不重复计数。完整复现命令见[贡献指南](../CONTRIBUTING.md)。切换浏览器通道时使用 `CAMPUS_TEST_BROWSER=msedge`。加载检查通过临时 Codex 目录及 `skills/list`，不创建模型对话，也不更改真实账号配置。
+同一原件在仓库外运行，使用 `python -I -B -X utf8 campus_apply_checks.py SOURCE`。v0.2.0 从原公开源码包解压，v0.2.1 从审核过的暂存区导出。基线 3 项对照通过、10 项断言失败，修复后 13 项通过。明确的本人联系方式、已有同岗和外部投递保护三项对照均持续通过。独立复现支持全部十项结论，不能由此推断曾发生真实误投。
 
-| 模块 | 通过项数 |
-| --- | ---: |
-| 岗位导入、资格和来源合并 | 13 |
-| 动态检索、筛选与断点 | 9 |
-| 简历解析和定向内容 | 11 |
-| 特定门户、个人中心与合成申请 | 13 |
-| 通用表单与传输限制 | 11 |
-| 工作流、授权与防重 | 13 |
-| 建档、桌面和来源调度协同 | 11 |
-| 资料保护与迁移 | 9 |
-| 发布清单、演示与安装 | 6 |
+原检查对 02、04 等场景允许抛出异常即通过。例如 04 在预演后才新增本地记录，新版会先拒绝过期预演。项目回归额外重建有效预演，再分别验证跨渠道合计、完全重合、额度剩余和模拟请求次数。仅凭原脚本无法验证真实 DOM、真实账号状态或加密窗口的完整交互。脚本及原始日志不进入发布包。
 
-在测试环境中替换 Windows 的 `USERPROFILE` 时，Chrome 会拒绝打开自动化会话。保留操作系统原用户环境，使用临时项目、独立应用资料库、临时文件根目录和 Playwright 新建的专用浏览器目录后通过。未使用已有浏览器、默认浏览器资料或调试端口。新增的 `doctor --check-browser` 也在独立空白页分别通过 Chrome 和 Edge 检查。
+| 编号及检查 | 修复前 | 修复后与项目证据 |
+| --- | --- | --- |
+| 01 `parse_other_person` | 同行第三方电话和邮箱归到本人 | `resume` 分段识别信息归属，覆盖两种顺序、跨行、亲属和推荐人。本人缺项继续显示 |
+| 02 `form_other_person` | 紧急联系人借用本人资料 | `portals` 与 `webforms` 检查区块、字段和标签，合成表单中本人字段正常、他人字段待核 |
+| 03 `loading_is_not_empty` | 加载中的零条被当成空历史 | 两次检查要求稳定、完整且有完成依据。延迟同岗、慢加载、分页和矛盾状态零提交，真正空态可继续 |
+| 04 `choice_union` | 两处分别计数漏掉另一岗 | `workflow` 绑定预演与本地记录，通用和门户适配器合并明细。上限二时不同两岗阻断，相同一岗可继续 |
+| 05 `protected_company_resolved` | 后补企业未占额度 | 按可靠的当前岗位关联计数，保留旧库申请原行。冲突转人工，重开库后验证 |
+| 06 `changed_job_facts` | 换链接后仍按旧条件可投 | 保存来源差异并转待核，失效旧授权。重新核对官网后才能解除冲突，已有证据保留 |
+| 07 `offer_cache_update` | 更新标签丢失，继续使用旧 JD | 保存标签，卡片变更重查。稳定日期 6 小时、缺可靠标记 15 分钟，测试含过期、时钟回拨与重置 |
+| 08 `keyword_only_in_description` | 列表未命中就排除 | 先补查 JD，证据不足保留待核。详情预算耗尽支持页内续查，覆盖中断和重排 |
+| 09 `enable_encryption_keep_draft` | 启用加密后当前窗口不能保存 | 核验原草稿和资料版本再更新编辑标识，保留未保存修改。外部并发修改继续阻断 |
+| 10 `transient_preview` | 同日无新输入时不恢复 | 离线瞬时异常等待一轮、两轮再分别重试，最多三次尝试，重启不清零。真实写入不重试 |
 
-## 独立使用与业务场景
+## 全量离线验证
 
-| 类型 | 操作与结果 |
-| --- | --- |
-| 重新安装 | 临时中文路径和空格路径安装，清单为 28 个文件。验证同版重复安装和不同内容不覆盖。以离线 wheel 安装独立环境，`doctor` 检出 PDF、Playwright、加密及 Tk |
-| 发现与加载 | 本机 Codex CLI 0.179.0-alpha.5.1 发现项目级 Skill。配置独立 `CODEX_HOME` 的用户级发现也通过。仅替换 Windows 的 HOME 和 USERPROFILE 时，默认 `.agents/skills` 路径复制成功，客户端没有把模拟目录当作系统用户主目录。未改动真实主目录测试 |
-| 禁网演示 | 独立复制，禁止 socket 访问并禁用第三方包，三岗分别预演、筛除、待复核。HTML 交互验证覆盖 1250、390、320 像素宽度。无真实申请与残留个人台账 |
-| 自然语言首用 | 独立测试者按 Skill 说明操作临时安装，导入虚构档案和两平台各两页文件。18 条输入得到 7 个唯一岗位，全部待复核。重扫后新增为零。此测试不衡量模型自动触发率 |
-| 资料保护 | 拒绝未获同意的明文草稿，检查资料更新、版本冲突、迁移、错误口令、加密回读、Windows 当前用户 DPAPI 与本地窗口编辑 |
-| 完整合成流程 | 虚构简历建档、偏好与审核、来源线索、官网文本绑定、重复教育和项目、独立个人中心保存与重开、撤销与再授权、申请附件、回执不明、关库重开及只读核验。模拟服务仅收到一次中心保存和一次申请 |
-| 安全拒绝 | 无授权、过期、已撤销、账号冲突、岗位或附件变化、编码变化、志愿已满、组件不明以及历史不完整时不放行。默认表单和内置演示账号不可用于真实提交 |
-| 本机进程 | 临时目录里测试并发锁，第二个工作进程被拒绝。心跳间隔实测 10 秒。导入新岗位后进入队列。安全停止、强制中断独立测试进程后再次运行，未重复预演，实际申请为零 |
+两个独立空目录分别导出 53 个文件，不含 Git 元数据。各自新建 Python 3.11.9 虚拟环境，使用本地 wheel 离线安装。`pip check`、官方 `quick_validate.py`、临时项目级与用户级 Codex `skills/list` 均通过。未创建模型对话。Playwright 1.66.1、cryptography 51.0.1、pypdf 7.4.1、PyYAML 6.0.5。测试命令见[贡献指南](../CONTRIBUTING.md)。
 
-## 真实网站只读观察
+旧版 96 项全部保留，95 项测试函数的语法树相同，另 1 项桌面向导测试仅追加展示设置操作和断言。共新增 33 项。两套浏览器运行相同用例，数量不能相加。表单页面和响应均由本地合成，使用新建浏览器上下文。
+
+Chrome 与 Edge 各通过 129/129 项，失败、错误、跳过均为 0。用时分别为 129.831 秒和 128.750 秒。
+
+| 测试模块 | 原有 | 新增 | Chrome 通过 | Edge 通过 |
+| --- | ---: | ---: | ---: | ---: |
+| `test_coordination` | 11 | 5 | 16 | 16 |
+| `test_discovery` | 9 | 9 | 18 | 18 |
+| `test_jobs` | 13 | 0 | 13 | 13 |
+| `test_portals` | 13 | 6 | 19 | 19 |
+| `test_release` | 6 | 0 | 6 | 6 |
+| `test_resume` | 11 | 5 | 16 | 16 |
+| `test_vault` | 9 | 0 | 9 | 9 |
+| `test_webforms` | 11 | 2 | 13 | 13 |
+| `test_workflow` | 13 | 6 | 19 | 19 |
+
+<details>
+<summary>展开完整逐项结果</summary>
+
+**test_coordination.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `Local.test_changed_revision_cannot_rebind_editor` | 新增 | 通过 | 通过 |
+| `Local.test_conflict_while_setting_passphrase_cannot_overwrite_external_draft` | 新增 | 通过 | 通过 |
+| `Local.test_desktop_import_navigate_review_and_commit` | 原有并追加断言 | 通过 | 通过 |
+| `Local.test_display_partial_update_and_reimport` | 新增 | 通过 | 通过 |
+| `Local.test_editor_migrates_draft_and_keeps_unsaved_changes` | 新增 | 通过 | 通过 |
+| `Local.test_official_cli_local_file_and_list_only` | 原有 | 通过 | 通过 |
+| `Local.test_plain_file_requires_acknowledgment_and_intro_adapts_to_actual_control` | 原有 | 通过 | 通过 |
+| `Local.test_profile_revision_stale_draft_preferences_and_privacy` | 原有 | 通过 | 通过 |
+| `Local.test_provider_resume_after_network_interruption` | 原有 | 通过 | 通过 |
+| `Local.test_public_index_local_screening_and_aliases` | 原有 | 通过 | 通过 |
+| `Local.test_public_visit_no_cross_host_signatures_or_writes` | 原有 | 通过 | 通过 |
+| `Local.test_review_requires_current_evidence_and_exact_corporate_identity` | 原有 | 通过 | 通过 |
+| `Local.test_source_backoff_independent_resume_and_lock` | 原有 | 通过 | 通过 |
+| `Local.test_third_party_import_requires_own_contacts_in_preview` | 新增 | 通过 | 通过 |
+| `Local.test_unfinished_claim_revoked_on_worker_recovery` | 原有 | 通过 | 通过 |
+| `Local.test_watch_incremental_reopen_stop_and_manual_retry` | 原有 | 通过 | 通过 |
+
+**test_discovery.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `Discovery.test_07_legacy_missing_label_and_expiry` | 新增 | 通过 | 通过 |
+| `Discovery.test_07_update_marker_changes_and_reset_refresh` | 新增 | 通过 | 通过 |
+| `Discovery.test_08_detail_priority_incomplete_evidence_and_remote_filter` | 新增 | 通过 | 通过 |
+| `Discovery.test_08_local_files_with_missing_jd_do_not_claim_mismatch` | 新增 | 通过 | 通过 |
+| `Discovery.test_08_only_detail_contains_keyword_and_major` | 新增 | 通过 | 通过 |
+| `Discovery.test_08_progress_survives_restart_reordering_and_changed_card` | 新增 | 通过 | 通过 |
+| `Discovery.test_browser_local_keyword_in_detail_only` | 新增 | 通过 | 通过 |
+| `Discovery.test_committed_page_survives_interruption_and_filters_stay_local` | 原有 | 通过 | 通过 |
+| `Discovery.test_explicit_exclusions_ranges_and_ambiguous_compounds` | 原有 | 通过 | 通过 |
+| `Discovery.test_full_browser_select_scroll_detail_return` | 原有 | 通过 | 通过 |
+| `Discovery.test_no_cross_site_or_mutations` | 原有 | 通过 | 通过 |
+| `Discovery.test_no_jinli_network_or_sensitive_terms` | 原有 | 通过 | 通过 |
+| `Discovery.test_partial_details_and_unavailable_fields_are_not_negative_evidence` | 新增 | 通过 | 通过 |
+| `Discovery.test_same_page_budget_and_following_page_interruption` | 新增 | 通过 | 通过 |
+| `Discovery.test_saved_pages_resume_incremental_and_filter` | 原有 | 通过 | 通过 |
+| `Discovery.test_saved_text_deduplicated_across_platforms` | 原有 | 通过 | 通过 |
+| `Discovery.test_shared_list_url_is_not_a_job_id` | 原有 | 通过 | 通过 |
+| `Discovery.test_user_pasted_visible_cards` | 原有 | 通过 | 通过 |
+
+**test_jobs.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `Listings.test_aggregators_never_pass_as_issuer` | 原有 | 通过 | 通过 |
+| `Listings.test_ambiguous_or_contradictory_conditions_and_untrusted_feed` | 原有 | 通过 | 通过 |
+| `Listings.test_bad_rows_and_links_do_not_block_valid_entries` | 原有 | 通过 | 通过 |
+| `Listings.test_bind_list_without_city_or_with_city_options` | 原有 | 通过 | 通过 |
+| `Listings.test_binding_does_not_override_conflicts` | 原有 | 通过 | 通过 |
+| `Listings.test_hard_preferred_optional_and_unknown` | 原有 | 通过 | 通过 |
+| `Listings.test_incremental_scan_filters_and_restart` | 原有 | 通过 | 通过 |
+| `Listings.test_page_failure_does_not_lose_previous_progress` | 原有 | 通过 | 通过 |
+| `Listings.test_platform_links_only_and_official_resolution` | 原有 | 通过 | 通过 |
+| `Listings.test_public_jobposting_schema_is_a_lead_only` | 原有 | 通过 | 通过 |
+| `Listings.test_repeated_pages_and_refresh_of_resolved_leads` | 原有 | 通过 | 通过 |
+| `Listings.test_same_job_cross_platform_and_different_official_codes` | 原有 | 通过 | 通过 |
+| `Listings.test_url_tracking_and_updated_jd` | 原有 | 通过 | 通过 |
+
+**test_portals.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `Authority.test_api_rejects_duplicate_nested_and_hidden_values` | 原有 | 通过 | 通过 |
+| `Authority.test_external_script_is_anonymous_pinned_and_blocked_after_entry` | 原有 | 通过 | 通过 |
+| `Authority.test_gui_confirmation_must_be_true` | 原有 | 通过 | 通过 |
+| `Authority.test_manual_login_limited_routes` | 原有 | 通过 | 通过 |
+| `Authority.test_same_origin_other_moka_tenant` | 原有 | 通过 | 通过 |
+| `Authority.test_third_party_and_unknown_pages` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_02_owner_blocks_beside_applicant` | 新增 | 通过 | 通过 |
+| `SyntheticPortals.test_03_async_empty_then_same_role_no_post` | 新增 | 通过 | 通过 |
+| `SyntheticPortals.test_03_final_check_rejects_loading_partial_and_contradiction` | 新增 | 通过 | 通过 |
+| `SyntheticPortals.test_03_loaded_empty_dynamic_history_and_remaining_quota` | 新增 | 通过 | 通过 |
+| `SyntheticPortals.test_04_distinct_choices_full_and_exact_overlap_can_apply` | 新增 | 通过 | 通过 |
+| `SyntheticPortals.test_beisen_phoenix_multipart_and_receipt` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_encrypted_offline_journey_with_reopen_and_reconciliation` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_feishu_semi_json_and_uncertain_result` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_full_education_notice_requires_review_if_filtered` | 新增 | 通过 | 通过 |
+| `SyntheticPortals.test_identity_challenge_contract_and_cancellation` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_moka_repeated_fields_and_independent_center` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_recheck_identity_and_grant_after_final_confirmation` | 原有 | 通过 | 通过 |
+| `SyntheticPortals.test_select_codes_match_labels_and_block_code_drift` | 原有 | 通过 | 通过 |
+
+**test_release.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `Release.test_allowlist` | 原有 | 通过 | 通过 |
+| `Release.test_demo_offline_interaction_and_small_screens` | 原有 | 通过 | 通过 |
+| `Release.test_isolated_installer_exact_copy_no_unreviewed_files_or_overwrite` | 原有 | 通过 | 通过 |
+| `Release.test_metadata` | 原有 | 通过 | 通过 |
+| `Release.test_rules` | 原有 | 通过 | 通过 |
+| `Release.test_standalone_without_site_packages` | 原有 | 通过 | 通过 |
+
+**test_resume.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `TestResume.test_associate_fallback_and_display_validation` | 新增 | 通过 | 通过 |
+| `TestResume.test_bad_fields` | 原有 | 通过 | 通过 |
+| `TestResume.test_blank_or_unrecognized` | 原有 | 通过 | 通过 |
+| `TestResume.test_both_contact_orders_and_owner_reset` | 新增 | 通过 | 通过 |
+| `TestResume.test_corrupt_or_unsupported` | 原有 | 通过 | 通过 |
+| `TestResume.test_display_does_not_change_stored_facts` | 新增 | 通过 | 通过 |
+| `TestResume.test_docx` | 原有 | 通过 | 通过 |
+| `TestResume.test_extract_only` | 原有 | 通过 | 通过 |
+| `TestResume.test_form_owner_labels` | 新增 | 通过 | 通过 |
+| `TestResume.test_ignore_family_and_reference_contacts` | 原有 | 通过 | 通过 |
+| `TestResume.test_no_partial_claims` | 原有 | 通过 | 通过 |
+| `TestResume.test_pdf` | 原有 | 通过 | 通过 |
+| `TestResume.test_split_labels_and_unknown_sections` | 原有 | 通过 | 通过 |
+| `TestResume.test_text` | 原有 | 通过 | 通过 |
+| `TestResume.test_third_party_fields_same_line_and_multiline` | 新增 | 通过 | 通过 |
+| `TestResume.test_unknowns_and_conflicts` | 原有 | 通过 | 通过 |
+
+**test_vault.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `VaultTests.test_cancel_and_mismatch` | 原有 | 通过 | 通过 |
+| `VaultTests.test_current_user_dpapi` | 原有 | 通过 | 通过 |
+| `VaultTests.test_ledger_and_files` | 原有 | 通过 | 通过 |
+| `VaultTests.test_migrate_and_reopen` | 原有 | 通过 | 通过 |
+| `VaultTests.test_missing_library_and_terminal` | 原有 | 通过 | 通过 |
+| `VaultTests.test_plain_and_explicit_consent` | 原有 | 通过 | 通过 |
+| `VaultTests.test_rollback` | 原有 | 通过 | 通过 |
+| `VaultTests.test_stale_client_and_missing_metadata` | 原有 | 通过 | 通过 |
+| `VaultTests.test_wrong_passphrase_and_tamper` | 原有 | 通过 | 通过 |
+
+**test_webforms.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `FormsTest.test_attachments` | 原有 | 通过 | 通过 |
+| `FormsTest.test_gate_before_browser` | 原有 | 通过 | 通过 |
+| `FormsTest.test_generic_history_union_requires_complete_detail` | 新增 | 通过 | 通过 |
+| `FormsTest.test_guard_rejection` | 原有 | 通过 | 通过 |
+| `FormsTest.test_hidden_fields_and_unknown_ownership_never_fall_back` | 新增 | 通过 | 通过 |
+| `FormsTest.test_hosts` | 原有 | 通过 | 通过 |
+| `FormsTest.test_login_endpoint` | 原有 | 通过 | 通过 |
+| `FormsTest.test_mapping_rejects_credentials_and_unbound_controls` | 原有 | 通过 | 通过 |
+| `FormsTest.test_policy` | 原有 | 通过 | 通过 |
+| `FormsTest.test_sample` | 原有 | 通过 | 通过 |
+| `FormsTest.test_synthetic_site` | 原有 | 通过 | 通过 |
+| `FormsTest.test_unavailable_fields` | 原有 | 通过 | 通过 |
+| `FormsTest.test_unexpected_payload` | 原有 | 通过 | 通过 |
+
+**test_workflow.py**
+
+| 用例 | 来源 | Chrome | Edge |
+| --- | --- | --- | --- |
+| `Cli.test_cli_defaults_redact_profile_and_require_online_flag` | 原有 | 通过 | 通过 |
+| `Cli.test_demo_does_not_touch_selected_profile` | 原有 | 通过 | 通过 |
+| `Journal.test_04_scoped_union_live_plan_and_changed_account` | 新增 | 通过 | 通过 |
+| `Journal.test_05_external_company_late_binding_legacy_reopen` | 新增 | 通过 | 通过 |
+| `Journal.test_06_alt_source_conflict_revoke_preserve_and_review` | 新增 | 通过 | 通过 |
+| `Journal.test_10_live_timeout_never_retried` | 新增 | 通过 | 通过 |
+| `Journal.test_10_retry_budget_survives_restart_explicit_preview_releases_hold` | 新增 | 通过 | 通过 |
+| `Journal.test_10_watch_transient_recovers_only_failed_preview` | 新增 | 通过 | 通过 |
+| `Journal.test_crash_after_guard_then_verify_without_second_click` | 原有 | 通过 | 通过 |
+| `Journal.test_expiry_and_claim` | 原有 | 通过 | 通过 |
+| `Journal.test_idle_backoff_ignores_heartbeat` | 原有 | 通过 | 通过 |
+| `Journal.test_job_updates_invalidate_permission` | 原有 | 通过 | 通过 |
+| `Journal.test_kernel_lock_crash_recovery_and_sql_rollback` | 原有 | 通过 | 通过 |
+| `Journal.test_no_authorization_no_browser` | 原有 | 通过 | 通过 |
+| `Journal.test_preflight_revocation_uses_fresh_connection` | 原有 | 通过 | 通过 |
+| `Journal.test_private_paths` | 原有 | 通过 | 通过 |
+| `Journal.test_profile_change_and_limit` | 原有 | 通过 | 通过 |
+| `Journal.test_protect_cross_platform_and_reopen` | 原有 | 通过 | 通过 |
+| `Journal.test_queue_isolation_and_progress` | 原有 | 通过 | 通过 |
+
+</details>
+
+## 安装、迁移与隐私
+
+- 独立安装、重复安装、拒绝覆盖不同内容、标准库禁网演示和桌面编辑均纳入测试。桌面向导测试操作实际 Tk 控件，终审对话框使用模拟应答。未验证模型自动触发率。
+- 合成流程覆盖虚构简历、来源线索、官网公告文本核对、个人中心保存与重开、撤销与再授权、申请附件、结果不明、关库重开及回读。模拟站点仅接收一次中心保存和一次申请。
+- 另用 v0.2.0 源码实际生成明文、口令和 Windows DPAPI 三种虚构旧库。逐库升级并重复打开。资料、草稿、预演、原始申请行及加密版本值保持一致，旧回执可读，外部投递补齐单位后占用额度，旧授权清零。SQLite 完整性和外键检查通过。
+- 发布清单包含 53 个源码文件，其中 28 个为可独立复制的 Skill 文件。使用 `tools/release.py` 扫描工作树、暂存区、提交及压缩包成员，检查个人标识、非示例邮箱、凭据、加密材料、设备路径、会话和非文本数据。Git 署名采用项目代称与保留示例域名。原审查附件、日志、数据库和浏览器配置不随包发布。
+- 复现命令和打包规则见[贡献指南](../CONTRIBUTING.md)。首次打开旧库会撤销旧授权。请先关闭旧版前台任务并备份个人数据，勿让不同版本并发写入。资料保护范围详见[本地资料保护](../.agents/skills/campus-apply/references/privacy.md)。
+
+## 本轮边界
+
+- 展示过滤保护结构化字段和能识别的文字标签。自由文本中的无标签分数、复杂排版、第三方称谓和原始附件仍需人工复核。隐藏内容不会从资料库删除。
+- 每名申请人使用独立目录。合并同一企业的跨渠道记录，不推断不同批次可重置额度。未知企业别名、未登记的外部申请或不可见的历史仍需本人核实。官网没有明确加载完成依据时不会自动继续。
+- 详情缓存有时效，卡片无稳定日期时仍可能短暂过期。可要求从头刷新。历史岗位不因本轮筛选不再命中而自动删除。
+
+## 仅作历史参考的 v0.2.0 只读观察（2026-12-18 UTC）
 
 本节只说明当次可读取的公开内容。全程未调用现有投递浏览器、未登录企业账号、未处理邮箱、未上传附件或发起真实申请。
 

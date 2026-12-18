@@ -45,6 +45,8 @@ def inspect_site(db, root, jid, limit=500, **options):
     check(not one(db, jid) and not center_pending(db, jid), "已有记录，只可核验")
     revision, profile = store.current(db)
     check(jobs.screen(profile, job)["status"] == "eligible", "请先核实官网岗位和硬性条件")
+    if options.get("mode", "apply") == "apply":
+        profile = dict(profile, _local_choices=choices(db, jid, profile))
     form = webforms.discover(job, profile, root/"browser", **options)
     check(store.current(db)[0] == revision and jobs.get(db, jid) == job,
           "识别期间资料或岗位发生变化，请重新识别")
@@ -57,7 +59,44 @@ def inspect_site(db, root, jid, limit=500, **options):
     return preview(db, jid, form, limit)
 
 
-def prepare(revision, profile, job, form, limit):
+def choices(db, jid, profile):
+    """One home per applicant. Include legacy external claims by current reliable binding."""
+    employer = company(db, jid)
+    check(employer, "Employer choice limit unresolved")
+    rows = db.execute("""SELECT a.*,j.company_key AS bound,x.revision,x.original
+                         FROM applications a JOIN jobs j ON j.id=a.job_id
+                         LEFT JOIN external_scope x ON x.job_id=a.job_id
+                         WHERE a.company_key=? OR j.company_key=? ORDER BY a.job_id""",
+                      (employer, employer)).fetchall()
+    local = []
+    target = jobs.get(db, jid)
+    current_revision = db.execute("SELECT max(revision) FROM profiles").fetchone()[0] if rows else None
+    for row in rows:
+        check(row["company_key"] in ("", employer) and row["bound"] == employer,
+              "历史企业归属冲突，需人工核对")
+        entry = jobs.get(db, row["job_id"])
+        revision = row["revision"]
+        if row["draft"]:
+            snapshot = store.draft(db, row["draft"])
+            original, revision = snapshot["job"], snapshot["revision"]
+        else:
+            original = json.loads(row["original"]) if row["original"] else entry
+        check(not entry.get("conflicts") and all(not original.get(k) or original[k] == entry.get(k)
+              for k in ("job_code", "title", "city")), "历史志愿标识有变，需人工核对")
+        if revision and revision != current_revision:
+            body = db.execute("SELECT body FROM profiles WHERE revision=?", (revision,)).fetchone()[0]
+            prior = json.loads(vault.open_text(db, f"profile:{revision}", body))
+            check(all(prior.get(k, "") == profile.get(k, "") for k in ("email", "phone")),
+                  "历史账号发生变化，需核对志愿归属")
+        check(jobs._keys(entry)[1:3] != jobs._keys(target)[1:3] and
+              (not entry.get("job_code") or jobs._keys(entry)[3] != jobs._keys(target)[3]),
+              "本地已有相似投递，需人工核对")
+        local.append(dict(code=entry.get("job_code", "").casefold(), title=entry["title"],
+                          city=entry["city"], scoped=bool(revision)))
+    return local
+
+
+def prepare(revision, profile, job, form, limit, local=()):
     verdict = jobs.screen(profile, job)
     text, plan = "", {}
     if verdict["status"] == "eligible":
@@ -69,6 +108,8 @@ def prepare(revision, profile, job, form, limit):
             check(all(type(v) is int and v > 0 for v in caps), "个人介绍字数限制有误")
             text = resume.tailor(profile, job, min([limit, *caps]))
         plan = webforms.plan(profile, job, text, form)
+        if local:
+            plan["local_choices"] = list(local)
     return dict(version=store.VERSION, revision=revision, job=job, screening=verdict,
                 tailored=text, limit=limit, form=form, plan=plan)
 
@@ -83,17 +124,18 @@ def preview(db, jid, form=None, limit=500, incremental=False):
         return None if incremental else {"job_id": jid, "state": "center_verify_only", "protected": True}
     previous = db.execute("SELECT * FROM queue WHERE job_id=?", (jid,)).fetchone()
     # Automated offline passes must not silently replace reviewed site mappings.
+    if incremental and previous and previous["state"] in ("hold_live", "center_verified"):
+        return None
     if incremental and previous and previous["draft"]:
-        if previous["state"] in ("hold_live", "center_verified"):
-            return None
         last = store.draft(db, previous["draft"])
         form, limit = last["form"], last["limit"]
     if form is None:
         form = store.read(store.ASSETS/"form.json")
-    fingerprint = store.digest([revision, job, form, limit, store.VERSION, str(date.today())])
+    local = choices(db, jid, profile) if form.get("mode", "apply") == "apply" and company(db, jid) else []
+    fingerprint = store.digest([revision, job, form, limit, local, store.VERSION, str(date.today())])
     if incremental and previous and previous["fingerprint"] == fingerprint:
         return None
-    data = prepare(revision, profile, job, form, limit)
+    data = prepare(revision, profile, job, form, limit, local)
     action = scope(data)
     state = data["screening"]["status"]
     reasons = data["screening"]["reasons"].copy()
@@ -101,6 +143,9 @@ def preview(db, jid, form=None, limit=500, incremental=False):
         missing = data["plan"]["missing"]
         state = "review" if missing else ("center_preview" if action == "center" else "simulated")
         reasons.extend("字段待核对 " + k for k in missing)
+        if action == "apply" and len(local) >= data["plan"]["max_choices"]:
+            state = "review"
+            reasons.append("本地历史已达志愿上限")
     with db:
         db.execute("BEGIN IMMEDIATE")
         check(not one(db, jid) and not center_pending(db, jid) and store.current(db)[0] == revision and
@@ -112,7 +157,7 @@ def preview(db, jid, form=None, limit=500, incremental=False):
             "reason": reasons, "dry_run": True}
 
 
-def run(db, root, live=False, ui=None):
+def run(db, root, live=False, ui=None, *, automatic=False, retry_only=False):
     results = []
     if live:
         ids = [r[0] for r in db.execute("""SELECT job_id FROM grants JOIN grant_scopes USING(job_id)
@@ -120,7 +165,9 @@ def run(db, root, live=False, ui=None):
                                         (store.stamp(),))]
     else:
         store.current(db)
-        ids = [r[0] for r in db.execute("SELECT id FROM jobs ORDER BY id")]
+        ids = [r[0] for r in db.execute("""SELECT id FROM jobs LEFT JOIN preview_retry r
+                 ON r.job_id=jobs.id WHERE (?=0 AND (?=0 OR r.job_id IS NULL)) OR
+                 (r.attempts<3 AND r.wait_cycles=0) ORDER BY id""", (retry_only, automatic))]
     for jid in ids:
         if store.stopping(db):
             break
@@ -137,6 +184,18 @@ def run(db, root, live=False, ui=None):
                     db.execute("DELETE FROM grants WHERE job_id=?", (jid,))
                     store.mark(db, jid, "hold_live" if live else "hold", type(exc).__name__,
                                key=row[0] if row else None)
+                    if not live:
+                        if isinstance(exc, (TimeoutError, ConnectionError, InterruptedError)):
+                            db.execute("""INSERT INTO preview_retry VALUES(?,1,1)
+                                ON CONFLICT(job_id) DO UPDATE SET attempts=min(attempts+1,3),
+                                wait_cycles=2""", (jid,))
+                            attempts = db.execute("SELECT attempts FROM preview_retry WHERE job_id=?",
+                                                  (jid,)).fetchone()[0]
+                            reason = ("离线预演暂时失败，等待有限重试" if attempts < 3
+                                      else "离线预演已暂停，请核实后手动 preview")
+                            db.execute("UPDATE queue SET reason=? WHERE job_id=?", (reason, jid))
+                        else:
+                            db.execute("DELETE FROM preview_retry WHERE job_id=?", (jid,))
             state = "center_verify_only" if center_pending(db, jid) else "hold_live" if live else "hold"
             results.append({"job_id": jid, "state": one(db, jid)["state"] if one(db, jid)
                             else state, "error": type(exc).__name__})
@@ -172,7 +231,9 @@ def ready(db, jid, key, action="apply"):
     job, form, plan = data["job"], data["form"], data["plan"]
     revision, profile = store.current(db)
     check(job == jobs.get(db, jid) and revision == data["revision"], "Preview expired")
-    check(prepare(revision, profile, job, form, data["limit"]) == data,
+    local = choices(db, jid, profile) if action == "apply" else []
+    check(len(local) < profile.get("preferences", {}).get("max_choices", 1), "Employer choice limit reached")
+    check(prepare(revision, profile, job, form, data["limit"], local) == data,
           "Data, eligibility or file changed. Repeat preview.")
     check(data["screening"]["status"] == "eligible" and not plan["missing"],
           "Incomplete or ineligible")
@@ -199,11 +260,6 @@ def ready(db, jid, key, action="apply"):
     if action == "center":
         check(not db.execute("SELECT 1 FROM centers WHERE draft=?", (key,)).fetchone(),
               "此版本个人中心已保存，不可重复操作")
-    else:
-        cap = profile.get("preferences", {}).get("max_choices", 1)
-        company_key = company(db, jid)
-        count = db.execute("SELECT count(*) FROM applications WHERE company_key=?", (company_key,)).fetchone()[0]
-        check(company_key and count < cap, "Employer choice limit reached or company unresolved")
     return data
 
 
@@ -352,9 +408,11 @@ def protect(db, jid):
         db.execute("BEGIN IMMEDIATE")
         check(not one(db, jid), "Already protected")
         check(not center_pending(db, jid), "请先核实个人中心保存结果")
-        jobs.get(db, jid)
+        item = jobs.get(db, jid)
         db.execute("INSERT INTO applications VALUES(?,?,'external',NULL,?,NULL,NULL)",
                    (jid, company(db, jid), store.stamp()))
+        db.execute("INSERT INTO external_scope SELECT ?,max(revision),? FROM profiles",
+                   (jid, store.pack({k: item.get(k) for k in ("job_code", "title", "city")})))
         db.execute("DELETE FROM grants WHERE job_id=?", (jid,))
         store.mark(db, jid, "external", "本人声明已投，不自动重投")
     return {"job_id": jid, "state": "external"}

@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import re
+import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date
 from html.parser import HTMLParser
@@ -27,7 +29,7 @@ _FIELDS = {
     "企业性质": "company_type", "公司类型": "company_type", "届别": "cohort",
     "岗位链接": "url", "链接": "url", "详情链接": "url", "来源链接": "url",
     "发布日期": "published", "发布时间": "published", "JD": "jd", "岗位描述": "jd",
-    "行业": "industry", "招聘分类": "category",
+    "行业": "industry", "招聘分类": "category", "更新标签": "updated_label",
 }
 
 
@@ -109,6 +111,7 @@ class _SavedHTML(HTMLParser):
                 if label.startswith("查看详情："):
                     self.row["title"] = label.split("：", 1)[1]
         mapping = {"jobs-page__card-title": "title", "jobs-page__card-company-name": "company",
+                   "jobs-page__card-publish-time": "updated_label",
                    "jobs-page__card-company-type": "company_type", "jobs-page__card-tag": "tag",
                    "jl-title": "title", "jl-company": "company", "jl-city": "city",
                    "jl-summary": "jd", "jl-major": "major", "jl-degree": "degree",
@@ -118,6 +121,8 @@ class _SavedHTML(HTMLParser):
                 if self.row is None:
                     self.row = {}
                 self.field = mapping[name]
+                if name == "jl-summary":
+                    self.row["_partial_description"] = True
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "template", "noscript", "svg"):
@@ -216,7 +221,7 @@ def _copied(text, platform):
                 continue
             stamp = dates[0]
             row = dict(title=lines[index-2], city=lines[index-1], degree=lines[index+1],
-                       category="校招", company=lines[stamp-1])
+                       category="校招", company=lines[stamp-1], updated_label=lines[stamp])
             if re.search("企业|国企|央企|民营|外资|事业单位", row["company"]):
                 row.update(company_type=row["company"], company=lines[stamp-2])
         rows.append(row)
@@ -461,9 +466,14 @@ class _Offer:
             raise ValueError("详情与列表标题不符")
         sections = self.page.locator(".job-detail__section")
         sections.first.wait_for()
-        text = "\n".join(s for s in sections.all_inner_texts()
-                         if s.startswith(("岗位职责", "任职要求", "职位描述", "岗位要求")))
-        data = {"jd": text[:30000], "url": self.page.url}
+        labels = ("岗位职责", "任职要求", "职位描述", "岗位要求", "工作职责", "任职资格",
+                  "专业要求", "职位要求", "岗位描述", "工作内容", "资格要求", "任职条件")
+        blocks = [s.strip() for s in sections.all_inner_texts() if s.strip()]
+        recognized = [s for s in blocks if s.startswith(labels)]
+        text = "\n".join(recognized)
+        ancillary = ("公司介绍", "公司简介", "企业介绍", "福利待遇", "公司福利", "招聘流程")
+        data = {"jd": text[:30000], "url": self.page.url, "truncated": len(text) > 30000,
+                "partial": any(not s.startswith(labels + ancillary) for s in blocks)}
         self.page.locator(':text-is("返回"):visible').first.click()
         self.page.wait_for_url(ENTRY[OFFER])
         self._check()
@@ -534,15 +544,17 @@ def _cohort_match(row, wanted):
     return wanted in years if years else None
 
 
-def _match(row, filters, remote):
+def _match(row, filters, remote, *, complete=True):
     """True, False or None (not enough evidence). Never establish eligibility."""
     missing = False
     for name, wanted in filters.items():
         if name == "keyword":
-            value = " ".join(row.get(k, "") for k in ("title", "company", "jd"))
-            result = jobs._norm(wanted) in jobs._norm(value)
             if name in remote:
                 continue  # the site's keyword may match an unexpanded job description
+            term = jobs._norm(wanted)
+            result = any(term in jobs._norm(row.get(k, "")) for k in ("title", "company", "jd"))
+            if not result and (not complete or not row.get("jd")):
+                result = None  # a listing alone cannot exclude a JD-only hit
         elif name == "city":
             city = wanted.removesuffix("市")
             value = row["city"]
@@ -569,15 +581,137 @@ def _match(row, filters, remote):
     return None if missing else True
 
 
-def _cached(db, row):
-    found = db.execute("SELECT job_id FROM job_links WHERE link=?", (jobs.card_key(row),)).fetchone()
-    if found:
-        old = jobs.get(db, found[0])
-        if (old["jd"] and not old.get("listing_only")
-                and jobs._platform(jobs._url(old["url"]).hostname) == OFFER
-                and old.get("updated_label") == row.get("updated_label")):
-            return old
-    return None
+# Reuse only details read by this adapter. Historical jobs and user imports have
+# no trustworthy fetch time and may now point to a verified employer posting.
+_MARKED_TTL = 6 * 3600
+_UNMARKED_TTL = 15 * 60
+
+
+def _fingerprint(value):
+    return hashlib.sha256(jobs._json(value).encode()).hexdigest()
+
+
+def _resume(db, key, page, reset):
+    db.execute("""CREATE TABLE IF NOT EXISTS offer_detail_cache(
+                  card TEXT PRIMARY KEY, fingerprint TEXT, checked REAL, url TEXT, jd TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS discovery_progress(
+                  source TEXT PRIMARY KEY, page INTEGER, done TEXT)""")
+    if not reset:
+        saved = db.execute("SELECT done FROM discovery_progress WHERE source=? AND page=?",
+                           (key, page)).fetchone()
+        if saved:
+            return set(json.loads(saved[0]))
+    return set()
+
+
+def _dated(label):
+    """Relative labels such as 今天更新 do not prove a stable day."""
+    match = re.fullmatch(r"(?:(\d{4})[-/.])?(\d{1,2})[-/.](\d{1,2})(?:\s*更新)?", label)
+    if not match:
+        return False
+    try:
+        date(int(match[1] or "2000"), int(match[2]), int(match[3]))
+    except ValueError:
+        return False
+    return True
+
+
+def _cached(db, card, fingerprint, marked):
+    hit = db.execute("SELECT fingerprint,checked,url,jd FROM offer_detail_cache WHERE card=?",
+                     (card,)).fetchone()
+    if not hit:
+        return None, False
+    ttl = _MARKED_TTL if marked else _UNMARKED_TTL
+    if hit[0] != fingerprint or not 0 <= time.time() - hit[1] < ttl:
+        return None, True
+    return dict(url=hit[2], jd=hit[3]), False
+
+
+def _page(db, batch, platform, filters, applied, stats, reader, details, done, reset):
+    """Prioritize missing evidence over optional enrichment; keep listing order."""
+    dynamic = done is not None
+    work, kept, writes = [], [], []
+    invalidated = []
+    counts = Counter()
+    list_only = {k: v for k, v in filters.items()
+                 if k in ("city", "degree", "company_type", "published_since")}
+
+    def record(index, row, verdict):
+        if verdict:
+            kept.append((index, row))
+            if (filters.get("major") and "major" not in applied
+                    and _related_major(row.get("major"), filters["major"])):
+                stats["related"] += 1
+        else:
+            stats["filtered" if verdict is False else "unknown"] += 1
+
+    for index, item in enumerate(batch):
+        try:
+            row = _entry(item, platform)
+        except (ValueError, TypeError, AttributeError):
+            stats["invalid"] += 1
+            continue
+        if not dynamic:
+            complete = not item.get("_partial_description")
+            record(index, row, _match(row, filters, applied, complete=complete))
+            continue
+        card = jobs.card_key(row) if row.get("listing_only") else row["url"]
+        fingerprint = _fingerprint(row)
+        token = f"{fingerprint}:{counts[card]}"
+        counts[card] += 1
+        if token in done:
+            continue
+        verdict = _match(row, filters, applied, complete=False)
+        # The browser's detail reader cannot supply missing listing metadata.
+        if verdict is False or _match(row, list_only, applied) is None:
+            record(index, row, verdict)
+            done.add(token)
+            continue
+        work.append((verdict is True, index, row, card, fingerprint, token))
+
+    for optional, index, row, card, fingerprint, token in sorted(work):
+        complete = False
+        # Identical cards without independent links cannot safely share a JD.
+        unique = counts[card] == 1
+        marked = _dated(row.get("updated_label", ""))
+        cached, stale = _cached(db, card, fingerprint, marked) if unique else (None, False)
+        if cached and not reset:
+            row = _entry({**batch[index], **cached}, platform)
+            complete = True
+            stats["cache_hits"] += 1
+            if not marked:
+                stats["unmarked_hits"] += 1
+        elif stats["details"] < details:
+            detail = reader.detail(index, batch[index])
+            stats["details"] += 1
+            row = _entry({**batch[index], **detail}, platform)
+            complete = bool(row["jd"]) and not (detail.get("truncated") or detail.get("partial"))
+            if not complete and (stale or cached):
+                invalidated.append((card,))
+            if not row["jd"]:
+                # Never attach a fresh label to the last known JD when a read fails.
+                stats["unknown"] += 1
+                done.add(token)
+                continue
+            if (complete and unique and not row.get("listing_only")
+                    and jobs._platform(jobs._url(row["url"]).hostname) == OFFER):
+                writes.append((card, fingerprint, time.time(), row["url"], row["jd"]))
+        elif not optional or stale or cached:
+            stats["unknown"] += 1
+            stats["pending"] += 1
+            continue
+        done.add(token)
+        record(index, row, _match(row, filters, applied, complete=complete))
+
+    # Keep network reads outside the write transaction. Cache complete negative
+    # results too, so a new query need not re-open every rejected card.
+    if invalidated:
+        db.executemany("DELETE FROM offer_detail_cache WHERE card=?", invalidated)
+    if writes:
+        db.executemany("INSERT OR REPLACE INTO offer_detail_cache VALUES(?,?,?,?,?)", writes)
+        db.execute("""DELETE FROM offer_detail_cache WHERE card IN (
+                      SELECT card FROM offer_detail_cache ORDER BY checked DESC LIMIT -1 OFFSET 1024)""")
+    return [row for _, row in sorted(kept)]
 
 
 def _scan(db, key, platform, reader, source, filters, pages, details, reset, checkpoint):
@@ -585,7 +719,10 @@ def _scan(db, key, platform, reader, source, filters, pages, details, reset, che
     n, prev = state if state and not reset else (1, None)
     seen = {}
     applied = reader.applied if reader else {}
+    dynamic = platform == OFFER and callable(getattr(reader, "detail", None))
+    done = _resume(db, key, n, reset) if dynamic else None
     stats = dict(jobs._stats(), platform=platform, pages=0, filtered=0, unknown=0, details=0,
+                 pending=0, cache_hits=0, unmarked_hits=0,
                  next_page=n, exhausted=False, remote_fields=list(applied), related=0,
                  notes=list(reader.notes) if reader else [])
     for _ in range(pages):
@@ -593,45 +730,33 @@ def _scan(db, key, platform, reader, source, filters, pages, details, reset, che
             batch, end = reader.read(n)
         else:
             batch, end = _saved(source[n-1], platform), n == len(source)
-        digest = hashlib.sha256(jobs._json(batch).encode()).hexdigest()
-        # Resolve browser details before opening a database write transaction.
-        kept = []
-        for index, item in enumerate(batch):
-            try:
-                row = _entry(item, platform)
-            except (ValueError, TypeError, AttributeError):
-                stats["invalid"] += 1
-                continue
-            if reader:
-                cached = _cached(db, row) if not reset else None
-                if cached:
-                    row.update(jd=cached["jd"], url=cached["url"])
-                    row.pop("listing_only", None)
-                if (not cached and stats["details"] < details and
-                        _match(row, filters, applied) is not False):
-                    row = _entry({**item, **reader.detail(index, item)}, platform)
-                    stats["details"] += 1
-            verdict = _match(row, filters, applied)
-            if verdict:
-                kept.append(row)
-                if (filters.get("major") and "major" not in applied
-                        and _related_major(row.get("major"), filters["major"])):
-                    stats["related"] += 1
-            else:
-                stats["filtered" if verdict is False else "unknown"] += 1
+        digest = _fingerprint(batch)
+        kept = _page(db, batch, platform, filters, applied, stats, reader, details, done, reset)
         result = jobs.ingest(db, kept)
         for name in jobs._stats():
             stats[name] += result[name]
         seen.update(dict.fromkeys(result["ids"]))
         end = end or not batch or bool(reader and digest == prev)
-        n, prev = (1, None) if end else (n + 1, digest)
+        if stats["pending"]:
+            end = False
+            db.execute("INSERT OR REPLACE INTO discovery_progress VALUES(?,?,?)",
+                       (key, n, jobs._json(sorted(done))))
+        else:
+            if dynamic:
+                db.execute("DELETE FROM discovery_progress WHERE source=?", (key,))
+                done.clear()
+            n, prev = (1, None) if end else (n + 1, digest)
         db.execute("INSERT OR REPLACE INTO search_cursors VALUES(?,?,?)", (key, n, prev))
         if checkpoint:
             checkpoint()
         stats.update(pages=stats["pages"] + 1, exhausted=end, next_page=n)
-        if end:
+        if end or stats["pending"]:
             break
-    if stats["unknown"]:
+    if stats["pending"]:
+        stats["notes"].append("详情预算已用完，部分岗位待核实。用相同条件和正数 --details 续查本页")
+    if stats["unmarked_hits"]:
+        stats["notes"].append("部分卡片缺少稳定更新日期，短时复用详情。使用 --reset 可重新检查")
+    if stats["unknown"] > stats["pending"]:
         stats["notes"].append("部分岗位缺少筛选依据，未入库。可放宽条件或指定站内筛选")
     if stats["related"]:
         stats["notes"].append("包含专业方向近似的线索，需要回官网确认是否接受本人专业")

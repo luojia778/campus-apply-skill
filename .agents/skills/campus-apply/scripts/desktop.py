@@ -26,6 +26,11 @@ _LABELS = {
 _FIELDS = ("name", "phone", "email", "degree", "major", "graduation_year", "english", "gpa")
 _LISTS = ("skills", "awards", "certificates")
 _PREFS = ("cities", "industries", "roles", "locations", "company_types", "exclude")
+_DISPLAY = {
+    "show_gpa": ("绩点", {True: "展示", False: "隐藏"}),
+    "show_associate": ("专科学历", {True: "展示", False: "隐藏"}),
+    "education": ("教育经历", {"all": "全部", "highest": "仅最高学历"}),
+}
 _PAGES = ("基本资料", "学习与实践", "求职偏好", "隐私与授权")
 _SECURITY = {"plain": "本地明文", "dpapi": "当前 Windows 用户加密", "passphrase": "口令加密"}
 
@@ -74,6 +79,9 @@ def _summary(profile):
     travel = {True: "接受", False: "不接受", None: "未指定"}[prefs.get("travel")]
     lines += [f"出差　{travel}", f"志愿上限　{prefs.get('max_choices', 1)}",
               f"月薪下限　{prefs.get('salary') if prefs.get('salary') is not None else '未指定'}"]
+    display = resume.display_settings(profile)
+    lines += ["", "简历展示（本机仍保存上述完整资料）"]
+    lines += [f"{label}　{options[display[k]]}" for k, (label, options) in _DISPLAY.items()]
     return "\n".join(lines)
 
 
@@ -259,7 +267,10 @@ class Editor:
     def entry(self, parent, key, value, *, group=None):
         line = self.tk.Frame(parent, bg="white")
         line.pack(fill="x", pady=4)
-        title = "项目名称" if key == "name" and group else _LABELS[key]
+        if group == "display":
+            title = _DISPLAY[key][0]
+        else:
+            title = "项目名称" if key == "name" and group else _LABELS[key]
         label = self.ui.label(line, title, 10, color=MUTED)
         label.configure(width=18)
         label.pack(side="left", anchor="n", pady=5)
@@ -267,6 +278,10 @@ class Editor:
             item = self.tk.Text(line, height=3, width=15, padx=7, pady=5, relief="solid",
                                 bd=1, font=(self.ui.font, 10), wrap="word", fg=INK, exportselection=False)
             item.insert("1.0", value or "")
+        elif group == "display":
+            choices = _DISPLAY[key][1]
+            item = self.ttk.Combobox(line, state="readonly", values=list(choices.values()))
+            item.set(choices[value])
         elif key == "travel":
             item = self.ttk.Combobox(line, state="readonly", values=["未指定", "接受", "不接受"])
             item.set({None: "未指定", True: "接受", False: "不接受"}[value])
@@ -299,6 +314,10 @@ class Editor:
                          max_choices=_integer(fields["max_choices"], "max_choices", 1),
                          travel={"未指定": None, "接受": True, "不接受": False}[fields["travel"]])
             self.data["preferences"] = prefs
+            self.data["display"] = {
+                key: {label: value for value, label in choices.items()}[fields[key]]
+                for key, (_, choices) in _DISPLAY.items()
+            }
 
     def add_row(self, group, row):
         block = self.tk.Frame(self.groups[group], bg="white")
@@ -350,10 +369,10 @@ class Editor:
             return
         try:
             with store.lock(self.home):
-                vault.enable(self.db, method, confirmed=True)
+                self.key = onboarding.protect(self.db, method, self.base, self.key)
             self.show(3)
         except (ValueError, RuntimeError) as exc:
-            self.ui.box.showerror("未启用", str(exc), parent=self.window)
+            self.ui.box.showerror("请核对资料保护状态", str(exc), parent=self.window)
 
     def show(self, index, sync=True):
         if sync:
@@ -400,6 +419,13 @@ class Editor:
                 if name in _PREFS:
                     value = "、".join(value or [])
                 self.controls[name] = self.entry(self.form, name, value)
+            self.ttk.Separator(self.form).pack(fill="x", pady=12)
+            self.ui.label(self.form, "简历展示", 12, True).pack(anchor="w")
+            note = self.ui.label(self.form, "隐藏内容仍保留在资料库，附件不会被修改。官网要求完整经历时请人工核对。", color=MUTED)
+            note.configure(wraplength=430)
+            note.pack(fill="x", pady=6)
+            for key, value in resume.display_settings(self.data).items():
+                self.controls[key] = self.entry(self.form, key, value, group="display")
         else:
             self._privacy()
         self.page.yview_moveto(0)
@@ -413,7 +439,7 @@ class Editor:
             self.capture()
             updated = onboarding.replace_resume(self.data, Path(path))
             if self.ui.box.askokcancel("核对简历", "用解析结果替换当前窗口的个人资料和经历？"
-                                        "\n现有求职偏好会保留。保存前不会改写确认版本。", parent=self.window):
+                                        "\n求职与展示偏好会保留。保存前不会改写确认版本。", parent=self.window):
                 self.data = updated
                 self.show(0, sync=False)
         except (OSError, ValueError) as exc:
