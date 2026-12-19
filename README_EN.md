@@ -2,9 +2,26 @@
 
 [简体中文](README.md)　·　**English**　·　[Installation](#installation)　·　[Verification](docs/verification.md)　·　[Apache-2.0](LICENSE)
 
-A Codex skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
+An Agent Skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.3.1-alpha is a local release candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+**v0.4.0-alpha is a local multi-agent candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+
+## Pick your assistant
+
+| Host | Install | Evidence |
+| --- | --- | --- |
+| [Doubao Work](docs/doubao.md) | Extract the doubao ZIP and import the folder containing SKILL.md | C, desktop import pending |
+| [WorkBuddy Office](docs/workbuddy.md) | Upload the workbuddy ZIP in Skills | C, bilingual metadata and offline checks |
+| [Codex](docs/alpha.md) | Universal package | B, CLI discovery and two path-directed sessions |
+| [Qoder CN](docs/developer-agents.md#qoder) | Universal package | B, three CLI discovery paths |
+| [TRAE CN SOLO](docs/developer-agents.md#trae) | Universal package, SOLO mode | C, filesystem layout |
+| [CodeBuddy Code](docs/developer-agents.md#codebuddy) | Universal package | C, sign-in required to create a session |
+| [Qwen Code](docs/developer-agents.md#qwen) | Universal package | B, registered in a new CLI session |
+| [OpenClaw](docs/developer-agents.md#openclaw) | Disposable workspace only | C, experimental |
+
+No host has passed full (A) acceptance. B means partial client verification. C covers packaging or offline tests only. The two office packages limit operations to offline tasks. Windows users can run `Install.cmd` from the extracted universal package. Choose one client and an empty project. Ask for an offline demo using fictional data. The standalone HTML works without Python. Hosted conversations may require an account and consume credits. Check the [matrix](docs/compatibility.md) and [guide](docs/quickstart.md) in Chinese.
+
+Use the installer to upgrade, uninstall, restore or roll back the code. Back up data separately. Each platform has its own data directory by default. Only explicitly approved local collaborators can import public jobs and view screening or progress. Grants and browser access stay with the owner. Cloud and unknown environments are limited to fictional demos and basic diagnostics. Model providers may receive tool output. Never paste credentials or real résumés into a chat.
 
 ## Continue a search
 
@@ -16,7 +33,7 @@ The `brief` command returns a short handoff without reading résumé contents. L
 
 > Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.3.1-alpha.html` from the distribution or ask Codex to generate a new report.
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.4.0-alpha.html` from the distribution or ask Codex to generate a new report.
 
 | Job | Outcome | Reason |
 | --- | --- | --- |
@@ -28,11 +45,12 @@ The demo runs three fictional jobs through the actual screening and preview code
 
 ## Installation
 
-For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2 or v0.3.0 install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
+The following example targets Codex. Select your host above for platform-specific instructions.
+For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2, v0.3.0 or v0.3.1-alpha install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
 
 Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-1. Verify `campus-apply-v0.3.1-alpha.zip` against `SHA256SUMS-v0.3.1-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.3.1-alpha.zip` source package instead.
+1. Verify `campus-apply-v0.4.0-alpha.zip` against `SHA256SUMS-v0.4.0-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.4.0-alpha.zip` source package instead.
 2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
 3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 
@@ -100,7 +118,7 @@ Ask for an offline browser startup check or use `doctor --check-browser msedge`.
 
 ```mermaid
 flowchart LR
-    A[Codex conversation] --> B[Local editor and approved facts]
+    A[Local agent] --> B[Local editor and approved facts]
     A --> C[Job sources and permitted files]
     C --> D[Deduplication and employer review]
     D --> E[Eligibility and preview]
@@ -129,7 +147,7 @@ flowchart TD
 ## Settings and privacy
 
 - Import a text-based PDF, DOCX, TXT or Markdown document. Review the draft before saving. Preferences include cities, specific locations, industries, roles, employer types, salary, travel, choice limits and exclusion terms. Preferences do not authorize writes.
-- Each person should use a private local directory. The default is `~/.campus-apply`. Override it with `CAMPUS_APPLY_HOME` or `--home PATH` before the command. Keep it outside repositories and shared or synchronized folders.
+- Each person should use a private local directory. The Codex default is `~/.campus-apply`. Override it with `CAMPUS_APPLY_HOME` or `--home PATH` before the command. Keep it outside repositories and shared or synchronized folders.
 - **Storage starts in plain mode.** Before saving personal data, choose current-user protection on Windows or a cross-platform passphrase in the local editor. Encryption covers profile versions, staged edits, previews, receipt identifiers and new private exports. Job metadata, browser sessions, input documents and older backups remain outside this protection.
 - Chat content may be processed by your model provider. Choose private files locally and never paste passwords or verification codes into chat. A site may read data as soon as it is entered. Inspect the employer, account, files and permissions before approving any write.
 

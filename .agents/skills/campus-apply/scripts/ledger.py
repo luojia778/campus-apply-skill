@@ -11,10 +11,11 @@ import time
 import jobs
 import resume
 import vault
+import session040
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.3.1-alpha"
+VERSION = "0.4.0-alpha"
 
 
 def pack(value):
@@ -71,16 +72,26 @@ def home_path(value=None):
     return root
 
 
-def connect(root, ask=None):
+def connect(root, ask=None, *, agent="library", environment="local"):
+    if environment != "local":
+        raise ValueError("云端或未知环境禁止连接资料库")
+    path = root/"journal.sqlite3"
+    if path.is_symlink() or path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError("资料库不能使用链接")
     db = sqlite3.connect(root/"journal.sqlite3", timeout=8, factory=vault.Connection)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA secure_delete=ON")
     db.execute("PRAGMA temp_store=MEMORY")
     db.execute("PRAGMA synchronous=FULL")
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        jobs.init(db)
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            session040.attach(db, root, agent, environment)
+            jobs.init(db)
+    except BaseException:
+        db.close()
+        raise
     db.executescript("""
     BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS profiles(
@@ -115,6 +126,11 @@ def connect(root, ask=None):
     CREATE TABLE IF NOT EXISTS grant_scopes(
         job_id INTEGER PRIMARY KEY REFERENCES grants(job_id) ON DELETE CASCADE,
         scope TEXT NOT NULL CHECK(scope IN ('center','apply')));
+    CREATE TABLE IF NOT EXISTS grant_context(
+        job_id INTEGER PRIMARY KEY REFERENCES grants(job_id) ON DELETE CASCADE,
+        binding TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS event_agent(
+        seq INTEGER PRIMARY KEY REFERENCES events(seq) ON DELETE CASCADE, agent TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS source_runs(
         source TEXT PRIMARY KEY, successful INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
         next_try INTEGER NOT NULL, result TEXT, paused INTEGER NOT NULL DEFAULT 0);
@@ -190,7 +206,10 @@ def connect(root, ask=None):
                               reason='版本已升级，请重新核实公告并预演'
                               WHERE state IN ('simulated','center_preview')
                               AND job_id NOT IN (SELECT job_id FROM applications)""")
-            db.execute("DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)")
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(400)").rowcount:
+                db.execute("DELETE FROM grants")
+            db.execute("""DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)
+                          OR job_id NOT IN (SELECT job_id FROM grant_context)""")
     except BaseException:
         db.close()
         raise
@@ -261,8 +280,9 @@ def worker(root, db):
 
 
 def event(db, jid, action, key=None):
-    db.execute("INSERT INTO events(job_id,at,action,draft) VALUES(?,?,?,?)",
-               (jid, stamp(), action, key))
+    seq = db.execute("INSERT INTO events(job_id,at,action,draft) VALUES(?,?,?,?)",
+                     (jid, stamp(), action, key)).lastrowid
+    db.execute("INSERT INTO event_agent VALUES(?,?)", (seq, db.agent))
 
 
 def stopping(db):
@@ -333,7 +353,7 @@ def status(db):
     pulse = dict(row) if row else {}
     if pulse.get("state") == "active" and stamp() - pulse["pulse"] > 35:
         pulse["state"] = "stale"
-    return {"version": VERSION, "worker": pulse,
+    return {"version": VERSION, "worker": pulse, "platform": db.agent, "owner": db.owner,
             "preview_retries": dict(db.execute("""SELECT CASE WHEN attempts<3 THEN 'waiting'
                         ELSE 'paused' END AS phase,count(*) FROM preview_retry GROUP BY phase""")),
             "protection": vault.mode(db),

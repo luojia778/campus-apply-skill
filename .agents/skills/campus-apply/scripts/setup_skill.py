@@ -12,10 +12,17 @@ import subprocess
 import sys
 import tempfile
 import venv
+from uuid import uuid4
 
 BASE = Path(__file__).resolve().parents[1]
-VERSION = "0.3.1-alpha"
-FILES = """
+if __name__ == "__main__":
+    sys.path.insert(0, str(BASE/"scripts"))
+    sys.dont_write_bytecode = True
+
+import platforms040 as adapters
+
+VERSION = "0.4.0-alpha"
+LEGACY_FILES = """
 LICENSE SKILL.md agents/openai.yaml
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
 references/profile.md references/jobs.md references/webforms.md references/operations.md
@@ -23,6 +30,10 @@ references/conversation.md references/privacy.md
 scripts/campus.py scripts/ledger.py scripts/workflow.py scripts/webforms.py scripts/jobs.py scripts/resume.py
 scripts/discovery.py scripts/sourcing.py scripts/portals.py scripts/runner.py
 scripts/onboarding.py scripts/vault.py scripts/desktop.py scripts/setup_skill.py scripts/demo_report.py
+""".split()
+FILES = LEGACY_FILES + """
+scripts/platforms040.py scripts/install_ui.py scripts/session040.py scripts/assistant040.py
+references/platforms.md Install.cmd
 """.split()
 OPTIONAL = ["cryptography>=43,<53", "playwright>=1.50,<2", "pypdf>=5,<8"]
 
@@ -89,17 +100,18 @@ def environment(check_browser=None):
     return result
 
 
-def _valid(path):
-    for name in FILES:
+def _valid(path, files=FILES):
+    for name in files:
         p = path/name
-        if not p.is_file() or p.resolve() != p:
+        if not p.is_file() or not _plain(p) or p.resolve() != p or p.stat().st_nlink != 1:
             raise ValueError("安装包缺少必要文件或含链接，请重新解压")
-    return {name: hashlib.sha256((path/name).read_bytes()).hexdigest() for name in FILES}
+    return {name: hashlib.sha256((path/name).read_bytes()).hexdigest() for name in files}
 
 
 ORIGINALS = {
     "d55020755b0a1ff7d7df4ba6cbf03e486705a39dea07b29b3eefdae5acdd5d3b": "0.2.2",
     "f0cbe762cd67eaa20bd564d36b4b2d857c93141334845db6468b05bdd0f81cff": "0.3.0",
+    "69fa71b2b61f945a92a05ec3bb0a9e18fb0b6f28cbc945fd5fd4cd106864c7df": "0.3.1-alpha",
 }
 
 
@@ -108,13 +120,13 @@ def _plain(path):
     return not (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024)
 
 
-def _generated(cache, scripts):
+def _generated(cache, scripts, *, installed=None, fileset=FILES):
     """Never import or unmarshal old bytecode. Regenerate using trusted source only."""
     if not cache.is_dir():
         return False
     files = list(cache.iterdir())
     candidates = {}
-    for name in FILES:
+    for name in fileset:
         if name.endswith(".py"):
             source = scripts / Path(name).name
             for opt in (0, 1, 2):
@@ -133,16 +145,34 @@ def _generated(cache, scripts):
                 int.from_bytes(data[4:8], "little"))
             if mode is None:
                 return False
-            py_compile.compile(str(source), cfile=str(copy), doraise=True, optimize=opt,
+            py_compile.compile(str(source), cfile=str(copy), dfile=str((installed or scripts)/source.name),
+                               doraise=True, optimize=opt,
                                invalidation_mode=mode)
-            if data != copy.read_bytes():
-                return False
+            expected = copy.read_bytes()
+            if data != expected:
+                if data[:16] != expected[:16]:
+                    return False
+                # Import history affects CPython's marshalled string interning.
+                # Retry with a fresh interpreter. Never deserialize old caches.
+                try:
+                    subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c",
+                                    "import py_compile as c, sys; "
+                                    "c.compile(*sys.argv[1:4], doraise=True, optimize=int(sys.argv[4]), "
+                                    "invalidation_mode=c.PycInvalidationMode[sys.argv[5]])",
+                                    str(source), str(copy), str((installed or scripts)/source.name),
+                                    str(opt), mode.name], check=True, capture_output=True)
+                except (OSError, RuntimeError, subprocess.CalledProcessError):
+                    return False
+                if data != copy.read_bytes():
+                    return False
     return bool(files)
 
 
-def _previous(path):
-    """Only a known factory tree plus provably reproducible local caches."""
-    allowed = set(FILES) | {p.as_posix() for name in FILES for p in Path(name).parents}
+def _inventory(path, fileset, installed, expected=None):
+    """Require the exact tree, including bytecode bound to its original path."""
+    if not path.is_dir() or not _plain(path) or path.resolve() != path:
+        return None
+    allowed = set(fileset) | {p.as_posix() for name in fileset for p in Path(name).parents}
     cache = None
     todo = [path]
     while todo:
@@ -158,50 +188,81 @@ def _previous(path):
                 todo.append(item)
             elif not item.is_file() or item.stat().st_nlink != 1:
                 return None
-    version = ORIGINALS.get(hashlib.sha256(json.dumps(_valid(path), sort_keys=True).encode()).hexdigest())
-    if version and (not cache or _generated(cache, path/"scripts")):
-        return version
-    return None
+    if any(not (path/name).is_file() for name in fileset):
+        return None
+    tree = _valid(path, fileset)
+    # Validate every source file before compiling even one cache candidate.
+    version = ORIGINALS.get(hashlib.sha256(json.dumps(tree, sort_keys=True).encode()).hexdigest())
+    if not (tree == expected or (expected is None and version)):
+        return None
+    if cache and not _generated(cache, path/"scripts", installed=installed/"scripts", fileset=fileset):
+        return None
+    return version if expected is None else tree
+
+
+def _previous(path, installed=None):
+    return _inventory(path, LEGACY_FILES, installed or path)
+
+
+def _local(folder):
+    path = Path(folder).expanduser()
+    if str(path).startswith(("\\\\", "//")) or (path.drive and not path.is_absolute()):
+        raise ValueError("请选择本机绝对路径")
+    path = path.absolute()
+    reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
+    if ".." in path.parts or (os.name == "nt" and any(
+            ":" in part or part.endswith((" ", ".")) or reserved(part) for part in path.parts[1:])):
+        raise ValueError("安装路径包含歧义字符，请选择本地文件夹")
+    for item in (*reversed(path.parents), path):
+        if os.path.lexists(item) and not _plain(item):
+            raise ValueError("安装路径含链接或重定向，请选择普通本地目录")
+    if path.resolve() != path:
+        raise ValueError("安装路径不明确")
+    return path
+
+
+def _move(source, dest):
+    _local(source)
+    _local(dest)
+    if os.path.lexists(dest):
+        raise ValueError("目标已存在，未覆盖")
+    source.rename(dest)
 
 
 def install(folder, *, upgrade=False):
-    if str(folder).startswith(("\\\\", "//")):
-        raise ValueError("请选择本地安装位置")
-    folder = Path(folder).expanduser().resolve()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = folder/"campus-apply"
+    folder = _local(folder)
     expected = _valid(BASE)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = _local(folder/"campus-apply")
     backup = None
-    if target.is_symlink() or target.resolve() != target:
-        raise ValueError("安装目标为链接，已停止")
+    if not target.exists() and os.path.lexists(folder.parent/f"campus-apply-disabled-v{VERSION}"):
+        raise ValueError("已有卸载备份，请选择恢复（--restore）或使用其他项目")
     if target.exists():
-        if _valid(target) == expected:
+        if _inventory(target, FILES, target, expected):
             return {"skill": "campus-apply", "installed": False, "current": True}
         version = _previous(target) if upgrade else None
         if not version:
-            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
+            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0、v0.3.1-alpha 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
         # Keep old code outside the skill discovery tree, on the same volume.
         backup = folder.parent/f"campus-apply-backup-v{version}"
         if backup.exists() or backup.is_symlink():
             raise ValueError("已有旧版备份，停止升级")
-    with tempfile.TemporaryDirectory(prefix=".install-", dir=folder) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".install-", dir=folder.parent) as tmp:
         stage = Path(tmp)/"campus-apply"
         for name in FILES:
             (stage/name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copyfile(BASE/name, stage/name)
-        if _valid(stage) != expected:
+        if not _inventory(stage, FILES, stage, expected):
             raise ValueError("安装文件校验未通过")
         if backup:
             if target.resolve() != target or _previous(target) != version or backup.exists() or backup.is_symlink():
                 raise ValueError("升级时目标已改变，停止操作")
-            target.rename(backup)
+            _move(target, backup)
         try:
-            if target.exists() or target.is_symlink():
-                raise ValueError("安装目标在复制时被占用")
-            stage.rename(target)
+            _move(stage, target)
         except BaseException:
             if backup and not target.exists() and not target.is_symlink():
-                backup.rename(target)
+                _move(backup, target)
             raise
     if backup:
         return {"skill": "campus-apply", "installed": True, "upgraded_from": version,
@@ -210,14 +271,52 @@ def install(folder, *, upgrade=False):
 
 
 def user_skills():
-    """An explicit Codex home keeps a standalone app or CLI profile isolated."""
-    configured = os.environ.get("CODEX_HOME")
-    if not configured:
-        return Path.home()/".agents"/"skills"
-    target = Path(configured).expanduser()
-    if not target.is_absolute() or str(target).startswith(("\\\\", "//")):
-        raise ValueError("自定义 CODEX_HOME 必须是本机绝对路径")
-    return target/"skills"
+    return adapters.skills_dir("codex")
+
+
+def manage(folder, action="install", rollback=None):
+    """Only rename verified software. Never open, downgrade or remove user data."""
+    if action in ("install", "upgrade"):
+        return install(folder, upgrade=action == "upgrade")
+    folder = _local(folder)
+    target = _local(folder/"campus-apply")
+    disabled = folder.parent/f"campus-apply-disabled-v{VERSION}"
+    expected = _valid(BASE)
+    if action == "restore":
+        if not _inventory(_local(disabled), FILES, target, expected):
+            raise ValueError("找不到完整的同版卸载备份")
+        _move(disabled, target)
+        return {"restored": VERSION}
+    if target == BASE:
+        raise ValueError("请从另行解压并校验过的通用包执行卸载或回退")
+    if action == "rollback" and rollback in ORIGINALS.values():
+        backup = _local(folder.parent/f"campus-apply-backup-v{rollback}")
+        if _previous(backup, target) != rollback:
+            raise ValueError("旧版备份不存在或已改动，停止回退")
+        # A power loss can occur between the two directory renames.
+        if not os.path.lexists(target):
+            _move(backup, target)
+            return {"rolled_back": rollback, "recovered": True,
+                    "warning": "仅恢复代码。旧版不得接管新资料库或已进行的申请。"}
+    elif action != "uninstall":
+        raise ValueError("请选择可信的回退版本")
+    if not _inventory(target, FILES, target, expected):
+        raise ValueError("未找到完整的同版安装，已保留所有内容")
+    if action == "uninstall":
+        _move(target, disabled)
+        return {"uninstalled": True, "backup": disabled.name}
+    saved = folder.parent/f"campus-apply-saved-v{VERSION}-{uuid4().hex[:12]}"
+    _move(target, saved)
+    try:
+        if _previous(backup, target) != rollback:
+            raise ValueError("旧版备份有变化，停止回退")
+        _move(backup, target)
+    except BaseException:
+        if not os.path.lexists(target):
+            _move(saved, target)
+        raise
+    return {"rolled_back": rollback, "backup": saved.name,
+            "warning": "仅回退代码。旧版不得接管新资料库或已进行的申请。"}
 
 
 def prepare(*, wheels=None, browser=False):
@@ -243,12 +342,29 @@ def prepare(*, wheels=None, browser=False):
     return {"runtime_ready": True, "browser_installed": browser}
 
 
+class _Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} 不得重复指定")
+        setattr(namespace, self.dest, values)
+
+
 def main():
     p = argparse.ArgumentParser(description="Campus Apply 安装助手", allow_abbrev=False)
     group = p.add_mutually_exclusive_group()
-    group.add_argument("--user", action="store_true", help="安装到当前用户的 Codex Skills 目录")
-    group.add_argument("--project", type=Path, help="安装到指定项目的 .agents/skills")
-    p.add_argument("--upgrade", action="store_true", help="只升级未经改动的 v0.2.2 或 v0.3.0，保留旧版代码")
+    group.add_argument("--user", action="store_true", help="当前系统用户的技能目录")
+    group.add_argument("--project", action=_Once, type=Path, help="指定项目根目录")
+    group.add_argument("--detect", action="store_true", help="只看本机可见的平台线索，不自动安装")
+    group.add_argument("--gui", action="store_true", help="打开安装向导")
+    p.add_argument("--platform", action=_Once, choices=adapters.PLATFORMS, help="指定平台，省略时按 Codex 安装")
+    p.add_argument("--environment", action=_Once, choices=("local", "cloud", "unknown"),
+                   help="传给 --run 的执行环境")
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--upgrade", action="store_true", help="仅升级可验证原版，保留原代码")
+    action.add_argument("--uninstall", action="store_true", help="移出技能目录，保留代码备份和资料")
+    action.add_argument("--restore", action="store_true", help="恢复卸载时保留的同版代码")
+    action.add_argument("--rollback", action=_Once, choices=tuple(ORIGINALS.values()),
+                        help="恢复升级前代码，不回退资料库")
     p.add_argument("--prepare", action="store_true", help="为此用户安装可选依赖")
     p.add_argument("--wheels", type=Path, help="指定本人信任的离线 wheel 目录")
     p.add_argument("--browser", action="store_true", help="明确下载 Chromium")
@@ -256,20 +372,41 @@ def main():
     args = p.parse_args()
     if os.name != "nt":
         os.umask(0o077)
-    if args.upgrade and not (args.user or args.project):
-        p.error("--upgrade 需要指定 --user 或 --project")
+    operation = next((k for k in ("upgrade", "uninstall", "restore", "rollback") if getattr(args, k)), "install")
+    if operation != "install" and not (args.user or args.project):
+        p.error("请指定 --user 或 --project")
+    if args.environment and args.run is None:
+        p.error("--environment 仅搭配 --run 使用")
+    if args.detect or args.gui:
+        if args.run is not None or args.prepare or args.wheels or args.browser:
+            p.error("请单独运行平台识别或安装向导")
+        if args.detect:
+            print(json.dumps({"hints": adapters.detect(), "platforms": adapters.PLATFORMS},
+                             ensure_ascii=False))
+            return 0
+        import install_ui
+        return install_ui.show(sys.modules[__name__], args.platform)
     if args.run is not None:
         if not args.run or any((args.user, args.project, args.prepare, args.wheels, args.browser)):
             p.error("--run 后只填写校招助手命令")
         if not (_runtime()/".ready").is_file() or not _binary().is_file() or _runtime().resolve() != _runtime():
             p.error("请先运行 --prepare")
-        return subprocess.call([str(_binary()), "-B", "-X", "utf8", str(BASE/"scripts/campus.py"), *args.run])
+        forwarded = []
+        if args.platform:
+            forwarded.extend(("--platform", args.platform))
+        if args.environment:
+            forwarded.extend(("--environment", args.environment))
+        return subprocess.call([str(_binary()), "-I", "-B", "-X", "utf8",
+                                str(BASE/"scripts/campus.py"), *forwarded, *args.run])
     if (args.browser or args.wheels) and not args.prepare:
         p.error("安装可选依赖需要 --prepare")
     result = {}
     if args.user or args.project:
-        folder = args.project/".agents"/"skills" if args.project is not None else user_skills()
-        result.update(install(folder, upgrade=args.upgrade))
+        if args.prepare and operation in ("uninstall", "restore", "rollback"):
+            p.error("请单独准备依赖")
+        platform = args.platform or "codex"
+        folder = adapters.skills_dir(platform, args.project)
+        result.update(manage(folder, operation, args.rollback), platform=platform)
     if args.prepare:
         result.update(prepare(wheels=args.wheels, browser=args.browser))
     print(json.dumps(result or environment(), ensure_ascii=False))

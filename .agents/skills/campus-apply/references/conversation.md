@@ -1,6 +1,6 @@
 # 用自然语言完成操作
 
-以下命令供 Codex 执行。用户只需要描述目标，在本机核对资料并做必要的授权决定。回答时先给结果和待处理事项，除非用户要求，不展开命令、JSON、内部记录或长摘要。
+以下命令供本地智能体执行，统一按[平台指南](platforms.md)添加平台和运行位置。用户只需要描述目标，在本机核对资料并做必要的授权决定。回答时先给结果和待处理事项，除非用户要求，不展开命令、JSON、内部记录或长摘要。
 
 ## 断点与对话
 
@@ -12,15 +12,15 @@
 ## 安装和首用
 
 1. 如果尚未安装，只在本人指定的解压目录里查找 `campus-apply/SKILL.md` 和同级 `scripts/setup_skill.py`。核对发布包校验值。用系统中的 `python`、`python3` 或 `py -3` 运行 Python 3.10 以上版本。当前项目已能发现该 Skill 就不要重复安装。
-2. 从 Skill 目录运行 `python -B -X utf8 scripts/setup_skill.py --user`，或在用户仅希望本项目使用时以 `--project PATH` 代替 `--user`。用户级默认安装到 `~/.agents/skills`，明确设置了 `CODEX_HOME` 时改用该目录下的 `skills`。仅复制内置清单文件。默认不覆盖已有版本。本人要求升级时先停止旧队列并备份私有库，若原版 v0.2.2 或 v0.3.0 文件未经修改，可加 `--upgrade`，保留旧版代码在 `skills` 同级。明确只加载新版再打开数据目录。其他情况不覆盖。请用户选择保留旧版的独立项目，或本人先备份并移走已安装的旧 Skill。不要动数据目录。
-3. `doctor` 显示可选模块、已探测的浏览器和专用环境状态。离线演示、TXT、DOCX、筛选和台账使用标准库。加密、PDF、浏览器各需额外依赖。获准下载后运行 `python -B -X utf8 scripts/setup_skill.py --prepare` 创建每用户独立环境。已有 Chrome 或 Edge 可以直接使用。仅用户希望下载 Chromium 时才加 `--browser`。有本人信任的离线 wheel 目录可加 `--wheels PATH`。运行环境已就绪时用 `python -B -X utf8 scripts/setup_skill.py --run doctor` 复查。
+2. 从 Skill 目录运行 `python -I -B -X utf8 scripts/setup_skill.py --platform ID --user`，或在用户仅希望本项目使用时以 `--project PATH` 代替 `--user`。Codex 用户级默认安装到 `~/.agents/skills`，明确设置了 `CODEX_HOME` 时改用该目录下的 `skills`。仅复制内置清单文件。默认不覆盖已有版本。本人要求升级时先停止旧队列并备份私有库，若原版 v0.2.2、v0.3.0 或 v0.3.1-alpha 文件未经修改，可加 `--upgrade`，保留旧版代码在 `skills` 同级。明确只加载新版再打开数据目录。其他情况不覆盖。请用户选择保留旧版的独立项目，或本人先备份并移走已安装的旧 Skill。不要动数据目录。
+3. `doctor` 显示可选模块、已探测的浏览器和专用环境状态。离线演示、TXT、DOCX、筛选和台账使用标准库。加密、PDF、浏览器各需额外依赖。获准下载后运行 `python -B -X utf8 scripts/setup_skill.py --prepare` 创建每用户独立环境。已有 Chrome 或 Edge 可以直接使用。仅用户希望下载 Chromium 时才加 `--browser`。有本人信任的离线 wheel 目录可加 `--wheels PATH`。运行环境已就绪时用 `python -B -X utf8 scripts/setup_skill.py --platform ID --environment local --run doctor` 复查。
 4. 除体验外才使用本人数据目录。`--home PATH` 放在子命令前，临时切换目录后不要误用另一账号的历史。遇到无法显示本地窗口、缺依赖或无写权限时说明是哪一步受限。可继续做离线、安全的部分。
 
 普通 `doctor` 只探测安装情况。用户需要验证浏览器时执行 `doctor --check-browser chrome`，也可选 `msedge` 或 `chromium`。仅在临时会话测试本地空白页。若 `browser_ready` 为假，先检查浏览器、依赖和系统用户环境。Windows 下勿用替换 USERPROFILE 的方式切换申请人，请改用 `--home`。
 
 ## 典型请求和动作
 
-| 用户意图 | Codex 操作 |
+| 用户意图 | 本地操作 |
 | --- | --- |
 | “给我看看演示，暂时别联网” | `demo --html FILE`，选择仓库外全新文件，交付本地可打开链接。仅需文字时执行 `demo` |
 | “我有一份 Word 简历，想在本机检查” | 先 `status`，打开 `guide` 由本人选择文件。已明确提供路径可以 `guide --resume FILE`。核实解析、偏好和隐私选项后由本人保存 |

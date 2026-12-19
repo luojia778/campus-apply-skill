@@ -846,7 +846,7 @@ def _read(url):
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError("仅允许公开网络源")
-    request = Request(url, headers={"User-Agent": "CampusApply/0.3.1-alpha (public job search)"})
+    request = Request(url, headers={"User-Agent": "CampusApply/0.4.0-alpha (public job search)"})
     with build_opener(_DirectOnly()).open(request, timeout=12) as response:
         payload = response.read(2_000_001)
         if len(payload) > 2_000_000:

@@ -53,7 +53,7 @@ def check(user=False):
                 raise RuntimeError("CLI did not return " + method)
 
         try:
-            rpc("initialize", {"clientInfo": {"name": "campus_check", "version": "0.3.1-alpha"}}, 1)
+            rpc("initialize", {"clientInfo": {"name": "campus_check", "version": "0.4.0-alpha"}}, 1)
             rpc("initialized", {})
             result = rpc("skills/list", {"cwds": [str(project)], "forceReload": True}, 2)
             matches = [s for entry in result["data"] for s in entry["skills"]

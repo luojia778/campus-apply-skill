@@ -4,6 +4,15 @@ venv/
 .env*
 *.local*
 .campus-apply/
+.campus-apply-*/
+.campus-apply-live-*
+campus-apply-backup-*/
+campus-apply-disabled-*/
+.qwen/
+.qoder/
+.trae/
+.codebuddy/
+.openclaw/
 state/
 data/
 out/

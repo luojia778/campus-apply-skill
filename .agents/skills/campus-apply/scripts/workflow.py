@@ -10,6 +10,7 @@ import jobs
 import ledger as store
 import resume
 import sourcing
+import session040
 import vault
 import webforms
 
@@ -42,6 +43,7 @@ def center_key(data):
 
 def inspect_site(db, root, jid, limit=500, **options):
     """Read a signed-in site only after the user chose the URL and online mode."""
+    session040.require_owner(db)
     job = jobs.get(db, jid)
     check(not one(db, jid) and not center_pending(db, jid), "已有记录，只可核验")
     revision, profile = store.current(db)
@@ -138,7 +140,9 @@ def brief(db, limit=5, offset=0):
                     check_notice(dict(job, id=jid))
                 except ValueError:
                     hint += "。在线操作前须重新核实完整公告和开放状态"
-        items.append(dict(job_id=jid, state=state, next=hint,
+        actor = db.execute("""SELECT agent FROM events JOIN event_agent USING(seq)
+                              WHERE job_id=? ORDER BY seq DESC LIMIT 1""", (jid,)).fetchone()
+        items.append(dict(job_id=jid, state=state, next=hint, last_agent=actor[0] if actor else None,
                           **{k: job[k][:100] for k in ("company", "title", "city")}))
     if summary["pending_profile"]:
         profile = "先核对未确认的资料草稿"
@@ -221,9 +225,11 @@ def preview(db, jid, form=None, limit=500, incremental=False):
 def run(db, root, live=False, ui=None, *, automatic=False, retry_only=False):
     results = []
     if live:
+        session040.require_owner(db)
         ids = [r[0] for r in db.execute("""SELECT job_id FROM grants JOIN grant_scopes USING(job_id)
-                                          WHERE scope='apply' AND claimed=0 AND expires>? ORDER BY job_id""",
-                                        (store.stamp(),))]
+                                          JOIN grant_context USING(job_id)
+                                          WHERE binding=? AND scope='apply' AND claimed=0 AND expires>?
+                                          ORDER BY job_id""", (db.binding, store.stamp()))]
     else:
         store.current(db)
         ids = [r[0] for r in db.execute("""SELECT id FROM jobs LEFT JOIN preview_retry r
@@ -346,6 +352,7 @@ def ready(db, jid, key, action="apply"):
 
 
 def authorize(db, jid, key, minutes, *, action="apply", ui=None):
+    session040.require_owner(db)
     check(1 <= minutes <= 60, "Grant lifetime must be 1–60 minutes")
     data = ready(db, jid, key, action)
     checkpoint = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
@@ -363,10 +370,12 @@ def authorize(db, jid, key, minutes, *, action="apply", ui=None):
                                  AND (job_id IS NULL OR job_id=?)""", (checkpoint, jid)).fetchone(),
               "核对期间收到撤销请求，未创建授权")
         ready(db, jid, key, action)
+        session040.pin_live_home(db, create=True)
         expires = min(store.stamp() + 60 * minutes, data["job"]["notice_review"]["checked"] + 86400)
         db.execute("INSERT OR REPLACE INTO grants VALUES(?,?,?,?,0)",
                    (jid, key, secrets.token_hex(16), expires))
         db.execute("INSERT OR REPLACE INTO grant_scopes VALUES(?,?)", (jid, action))
+        db.execute("INSERT OR REPLACE INTO grant_context VALUES(?,?)", (jid, db.binding))
         store.event(db, jid, "authorized_" + action, key)
     return {"job_id": jid, "scope": action, "expires": expires}
 
@@ -385,11 +394,14 @@ def permissions(db):
 
 
 def permission(db, jid, nonce=None, action="apply"):
+    session040.require_owner(db)
     grant = db.execute("""SELECT * FROM grants JOIN grant_scopes USING(job_id)
-                          WHERE job_id=? AND scope=?""", (jid, action)).fetchone()
+                          JOIN grant_context USING(job_id)
+                          WHERE job_id=? AND scope=? AND binding=?""", (jid, action, db.binding)).fetchone()
     check(grant and ((nonce is None and not grant["claimed"]) or
                      (nonce == grant["nonce"] and grant["claimed"]))
           and grant["expires"] > store.stamp(), "Missing, revoked or expired grant")
+    session040.pin_live_home(db)
     data = ready(db, jid, grant["draft"], action)
     check(grant["expires"] > store.stamp(), "Expired grant")
     return grant, data
@@ -426,6 +438,8 @@ def record(db, jid, response, action="apply"):
 
 
 def submit(db, root, jid, *, action="apply", ui=None):
+    session040.require_owner(db)
+    check(root.resolve() == db.root, "资料库与浏览器目录不匹配")
     # Unlock outside the transaction. A password prompt must not block revocation.
     store.current(db)
     with db:
@@ -476,6 +490,8 @@ def submit(db, root, jid, *, action="apply", ui=None):
 
 
 def verify(db, root, jid, *, action="apply"):
+    session040.require_owner(db)
+    check(root.resolve() == db.root, "资料库与浏览器目录不匹配")
     center = action == "center"
     app = center_pending(db, jid) if center else one(db, jid)
     check(app and (center or app["state"] == "verify_only"), "No pending intent")

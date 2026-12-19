@@ -2,11 +2,26 @@
 
 **中文**　·　[English](README_EN.md)　·　[安装](#安装)　·　[验证范围](docs/verification.md)　·　[隐私](.agents/skills/campus-apply/references/privacy.md)　·　[Apache-2.0](LICENSE)
 
-把一份经过自己核对的简历用于多次校招申请。用自然语言告诉 Codex 想找什么岗位，助手可以整理线索、检查资格、按字数调整经历、预演表单并跟踪官网回执。
+把一份经过自己核对的简历用于多次校招申请。用自然语言告诉本地助手 想找什么岗位，助手可以整理线索、检查资格、按字数调整经历、预演表单并跟踪官网回执。
 
-**v0.3.1-alpha 本地候选版**　默认离线预演。真实投递需要本人逐岗授权和最后确认。可以用真实公开列表查找线索。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
+**v0.4.0-alpha 多智能体本地候选版**　默认离线预演。真实投递需要本人逐岗授权和最后确认。可以用真实公开列表查找线索。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
 
-[公开测试范围、首次安装与回退](docs/alpha.md)
+## 先选你在用的智能体
+
+**[普通用户安装与回退](docs/quickstart.md)**　·　[分项验收矩阵](docs/compatibility.md)　·　[本轮变更](CHANGELOG.md)
+
+| 平台 | 下载后怎么做 | 当前验证 |
+| --- | --- | --- |
+| [豆包工作](docs/doubao.md) | 解压豆包专用包，上传入口文件所在文件夹 | C，包内离线流程通过，尚未在客户端导入 |
+| [WorkBuddy 办公](docs/workbuddy.md) | 通过技能管理上传 WorkBuddy 专用包 | C，已核对双语入口，客户端导入待验 |
+| [Codex](docs/alpha.md) | 通用包，选择项目或个人安装 | B，CLI 识别与两次独立会话接续 |
+| [Qoder CN](docs/developer-agents.md#qoder) | 通用包，选择 Qoder CN | B，CLI 三种目录识别 |
+| [TRAE 中国版 SOLO](docs/developer-agents.md#trae) | 通用包，选择 TRAE，进入 SOLO | C，目录及独立程序 |
+| [CodeBuddy Code](docs/developer-agents.md#codebuddy) | 通用包，选择编程端 | C，新会话需登录 |
+| [Qwen Code](docs/developer-agents.md#qwen) | 通用包，选择 Qwen | B，CLI 新会话列出技能 |
+| [OpenClaw](docs/developer-agents.md#openclaw) | 只用独立实验工作区 | C，未接网关 |
+
+**暂无 A 级客户端。** 办公适配只支持本地离线步骤。没有终端权限时可以直接打开演示 HTML。Windows 用户可双击通用包中的 `Install.cmd`。本地演示不需要 ChatGPT、API 或订阅。各智能体对话可能需登录、付费或消耗额度。请只向可信工具开放最小范围。
 
 ## 从上次进度继续
 
@@ -26,15 +41,16 @@
 | 算法研究 | 已筛除 | 最低学历为硕士，示例资料为本科 |
 | 产品分析 | 待核实 | 公告摘要缺少完整硬门槛 |
 
-**实际投递为 0。** 可直接打开随包提供的 `campus-apply-demo-v0.3.1-alpha.html`，也可以让助手在本机重新生成。示例使用临时库，体验结束后个人台账不会多出三条申请。
+**实际投递为 0。** 可直接打开随包提供的 `campus-apply-demo-v0.4.0-alpha.html`，也可以让助手在本机重新生成。示例使用临时库，体验结束后个人台账不会多出三条申请。
 
 ## 安装
 
-从旧版升级时，先结束自己的旧版前台队列并备份私有数据。默认不会覆盖不同版本。可让 Codex 在新版解压目录用 `python scripts/setup_skill.py --user --upgrade` 升级未经修改的 v0.2.2 或 v0.3.0，旧代码保留在 `skills` 同级的 `campus-apply-backup-v<version>`。项目安装将 `--user` 换为 `--project PATH`。仅接受能从原始脚本逐字节重建的当前 Python 缓存。有个人修改、其他额外文件或其他版本时另选空项目。确认只加载新版后再打开原数据目录，首次打开会撤销旧授权。历史回执和已登记记录仍然保留。
+以下为 Codex 示例，其他平台请从上方选择对应入口。
+从旧版升级时，先结束自己的旧版前台队列并备份私有数据。默认不会覆盖不同版本。可让 Codex 在新版解压目录用 `python scripts/setup_skill.py --user --upgrade` 升级未经修改的 v0.2.2、v0.3.0 或 v0.3.1-alpha，旧代码保留在 `skills` 同级的 `campus-apply-backup-v<version>`。项目安装将 `--user` 换为 `--project PATH`。仅接受能从原始脚本逐字节重建的当前 Python 缓存。有个人修改、其他额外文件或其他版本时另选空项目。确认只加载新版后再打开原数据目录，首次打开会撤销旧授权。历史回执和已登记记录仍然保留。
 
 需要支持 Skills 的 Codex 和本机 Python 3.10 或更高版本。基础离线流程只用 Python 标准库。无需配置独立 API Key、邮箱、代理或私人程序。
 
-1. 选择 `campus-apply-v0.3.1-alpha.zip`，核对 `SHA256SUMS-v0.3.1-alpha.txt` 并解压。完整源码包 `campus-apply-skill-v0.3.1-alpha.zip` 另含测试和开发说明。
+1. 选择 `campus-apply-v0.4.0-alpha.zip`，核对 `SHA256SUMS-v0.4.0-alpha.txt` 并解压。完整源码包 `campus-apply-skill-v0.4.0-alpha.zip` 另含测试和开发说明。
 2. 在 Codex 打开解压位置，直接说“请检查本地校招助手安装包的校验值和内容，把 campus-apply 安装到我当前的项目。检查依赖，先做离线演示，不要联网”。如果校验清单在其他位置，请一并指明。
 3. 新开会话，输入 `$campus-apply` 加需求。未出现时重新打开项目或重启 Codex。完整源码已内置项目级 Skill，打开该目录即可按需加载。
 
@@ -102,7 +118,7 @@ python -B -X utf8 scripts/setup_skill.py --run doctor
 
 ```mermaid
 flowchart LR
-    C[Codex 对话] --> P[本机向导与确认资料]
+    C[智能体与本地助手] --> P[本机向导与确认资料]
     C --> D[平台检索和本人提供的结果]
     D --> J[去重与官网核对]
     P --> S[资格判断和定向预演]
@@ -131,7 +147,7 @@ flowchart TD
 ## 配置与隐私
 
 - 支持文本 PDF、DOCX、TXT 和 Markdown。用户核对后才生成确认版本。可设置城市、方向、行业、企业性质、地点、薪资、出差意愿、志愿数与排除词。偏好不会授予写入权限。
-- 默认数据目录为 `~/.campus-apply`。可通过 `CAMPUS_APPLY_HOME` 或命令前的 `--home PATH` 选择本地私有位置。独立账号使用独立目录。不要放在 Git、共享或同步目录内。
+- Codex 默认数据目录为 `~/.campus-apply`。可通过 `CAMPUS_APPLY_HOME` 或命令前的 `--home PATH` 选择本地私有位置。独立账号使用独立目录。不要放在 Git、共享或同步目录内。
 - **初始资料库为明文。** 首次建档建议先在向导的“隐私与授权”中选择 Windows 当前用户保护或跨平台口令。加密覆盖个人资料、草稿、预演、回执编号及新建私密导出。岗位、状态、原始文件、浏览器登录态和旧副本仍需自行保护。
 - 在聊天中发送的内容可能进入所使用的模型服务。在本机向导选取私人文件，避免上传简历、口令和验证码。招聘网站可能在填写时读取内容。真实网站仅在明确允许后操作。资料保护与授权是两个独立选择。
 
@@ -144,6 +160,8 @@ flowchart TD
 **能自动处理所有招聘表单吗？** 目前不支持任意跨页跳转、跨域登录、异步预上传、动态防伪字段和未经确认的组件。验证码、协议、签名及测评由本人处理。未在 macOS、Linux 或真实登录账号上验证全流程。
 
 **提交后断网怎么办？** 请助手查历史与待办。待核验记录只读回查。不要重投、清库或换目录绕过保护。已发送的请求不能通过撤销授权收回。前台进程退出后需重新启动。
+
+**多个智能体能共用吗？** 默认分开。本机主端经本人同意可共享岗位协作，其他端不能使用主端的浏览器或授权。跨设备和其他渠道的历史需本人核对。云桌面和未知环境仅限虚构示例与基础检查。[共享边界](docs/compatibility.md)
 
 ## 后续开发与贡献
 

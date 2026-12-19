@@ -71,6 +71,14 @@ footer{border-top:1px solid var(--line);padding-top:18px}
 @media(max-width:370px){.pill{font-size:11px;padding:5px 9px}svg{width:26px}}
 @media print{article[hidden]{display:block}button{display:none}.work{display:block}}
 """
+STYLE += """
+.lookup{margin-top:22px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.lookup label{font-weight:bold}
+.lookup input{font:inherit;color:var(--ink);padding:8px 12px;background:white;border:1px solid #95b6aa;
+ border-radius:10px;flex:1 1 275px;min-width:0}
+.lookup input:focus{outline:2px solid var(--teal)}
+#reply{margin:6px 0;color:var(--teal);font-size:14px;overflow-wrap:anywhere}
+"""
 SCRIPT = """
 const buttons = document.querySelectorAll('button');
 const panels = document.querySelectorAll('article');
@@ -80,6 +88,28 @@ function select(index) {
 }
 buttons.forEach((b, n) => b.addEventListener('click', () => select(n)));
 select(0);
+const lookup = document.querySelector('#lookup');
+const reply = document.querySelector('#reply');
+const shortcuts = [
+  [/待核|待办|不确定/, '.review'],
+  [/拒绝|不符合|筛除|硕士/, '.rejected'],
+  [/表单|预演|填写|匹配/, '.simulated']
+];
+lookup.addEventListener('input', () => {
+  const text = lookup.value.trim();
+  const rule = shortcuts.find(([pattern]) => pattern.test(text));
+  const title = Array.from(buttons).findIndex(b => text.includes(b.querySelector('b').textContent));
+  const i = title >= 0 ? title : rule ? Array.from(buttons).findIndex(b => b.querySelector(rule[1])) : -1;
+  if (i < 0) {
+    reply.textContent = text ? '仅能查找下方示例。试试“哪些待核实”或“查看预填表单”。' : '';
+    return;
+  }
+  select(i);
+  const details = panels[i].querySelector('details');
+  if (details) details.open = /填写|表单/.test(text);
+  reply.textContent = buttons[i].querySelector('b').textContent + ' · ' +
+    panels[i].querySelector('.note').textContent;
+});
 """
 TIPS = {
     "simulated": ("已预演", "本科、专业、届别和英语四级均满足。六级是优先项，保留资料中已确认的四级。",
@@ -132,7 +162,11 @@ def render(result):
 Campus Apply <small>v{store.VERSION}</small></div><span class="pill">离线演示</span></header>
 <div class="title"><div><h1>我的校招预演</h1>
 <p>虚构资料 · 2027 届 · 计算机科学与技术 · 本科 · 上海</p></div></div>
-<div class="stats">{metrics}</div><div class="work">
+<div class="stats">{metrics}</div>
+<div class="lookup"><label for="lookup">查找示例</label>
+<input id="lookup" maxlength="60" autocomplete="off" placeholder="试试“哪些待核实”或“查看预填表单”"></div>
+<p id="reply" role="status">本页只按关键词切换示例，不连接模型。请勿输入个人资料。</p>
+<div class="work">
 <section><h2>选择岗位</h2>{''.join(buttons)}</section>
 <section aria-live="polite"><h2>筛选依据与下一步</h2>{''.join(panels)}</section>
 </div><footer><span>仅展示内置示例。未登录招聘网站，未保存授权或提交申请。</span>

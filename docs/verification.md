@@ -1,3 +1,11 @@
+# v0.4.0-alpha 验收口径
+
+[兼容性矩阵](compatibility.md)按程序、客户端发现及模型会话分列。旧版 205 项测试原件保留，新增平台安装和多端隔离测试。通过与跳过分别统计。Chromium 内核的合成表单和真实账号写入分开，不会用演示成功代替申请成功。
+
+使用 `requirements.txt` 安装测试依赖。在用户可用的临时目录设置 `CAMPUS_TEST_DESKTOP=1`，依次选择 `CAMPUS_TEST_BROWSER=chrome` 或 `msedge`，执行 `python -I -B -X utf8 -m unittest discover -s tests -v`。选项会启用独立桌面与无头浏览器测试。`python -I -B -X utf8 tools/check_load.py` 及其 `--user` 变体只检查 Codex 发现。`tools/release.py package` 从干净的本地提交生成版本包与校验清单。详细结果随本地交付物提供。独立复核脚本不进入公开仓库。
+
+---
+
 # v0.3.1-alpha 发布核对
 
 本页先说明当前候选版的验收口径。下方历史记录仅代表相应旧版本。各浏览器的实际运行结果与候选提交编号保存在随包验收报告中。

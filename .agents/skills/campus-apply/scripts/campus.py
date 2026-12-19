@@ -14,6 +14,9 @@ import tempfile
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import assistant040
+import platforms040
+import session040
 import desktop
 import discovery
 import jobs
@@ -46,10 +49,19 @@ def search_flags(cmd, *, indexed=False):
         cmd.add_argument("--channel", choices=CHANNELS, default="chrome")
 
 
+class Single(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("不可重复指定 " + option_string)
+        setattr(namespace, self.dest, values)
+
+
 def parser():
     p = argparse.ArgumentParser(description="Campus Apply · 本地校招助手，默认离线预演",
                                 allow_abbrev=False)
-    p.add_argument("--home", help="私有数据目录，默认 ~/.campus-apply")
+    p.add_argument("--platform", dest="agent_platform", choices=platforms040.PLATFORMS, action=Single)
+    p.add_argument("--environment", choices=("local", "cloud", "unknown"), action=Single)
+    p.add_argument("--home", action=Single, help="私有数据目录，默认 ~/.campus-apply")
     p.add_argument("--version", action="version", version=store.VERSION)
     commands = p.add_subparsers(dest="cmd", required=True)
 
@@ -59,6 +71,9 @@ def parser():
             cmd.add_argument("--gui", action="store_true", help="由本人在桌面窗口解锁或复核")
         return cmd
 
+    add("ask", "用简短中文体验离线示例或查询进度").add_argument("text")
+    for name in ("share", "unshare"):
+        add(name, "本人在本地允许或撤销另一平台协作").add_argument("target", choices=platforms040.PLATFORMS)
     add("doctor", "检查 Python、依赖和浏览器").add_argument(
         "--check-browser", choices=CHANNELS, help="可选，在临时浏览器中打开离线空页面")
     demo_cmd = add("demo", "完全离线的三岗演示")
@@ -192,15 +207,19 @@ def demo(output=None, html_path=None):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         with contextlib.closing(store.connect(root)) as db:
-            store.confirm(db, store.read(store.ASSETS/"profile.json"))
+            draft = onboarding.stage(db, store.read(store.ASSETS/"profile.json"), allow_plain=True)
+            onboarding.accept(db, draft["draft_id"])
+            examples = store.read(store.ASSETS/"jobs.json")
             with db:
-                jobs.ingest(db, store.read(store.ASSETS/"jobs.json"))
+                jobs.ingest(db, examples)
+                repeat = jobs.ingest(db, examples)
+        with contextlib.closing(store.connect(root)) as db:
             with store.worker(root, db):
                 results = flow.run(db, root)
             example = next((store.draft(db, item["preview"])["plan"] for item in results
                             if item["state"] == "simulated"), None)
             rows = store.history(db)
-            result = {"dry_run": True, "temporary": True, "queue": rows, "example": example,
+            result = {"dry_run": True, "temporary": True, "duplicates": repeat["duplicates"], "queue": rows, "example": example,
                       "todos": [r for r in rows if r["state"] in ("review", "hold")],
                       "export": store.write_new(output, rows) if output else None,
                       "summary": store.status(db)}
@@ -292,13 +311,24 @@ def _profile(a, db, root, ui):
 
 
 def dispatch(a, root, db, ui=None):
+    session040.check_access(db, a.cmd)
+    if a.cmd in ("share", "unshare"):
+        return session040.change_share(db, a.target, a.cmd == "unshare", ui)
+    if a.cmd == "ask":
+        session040.check_access(db, assistant040.intent(a.text))
+        return assistant040.answer(a.text, db)
     if a.cmd in {"guide", "protect-data", "stage", "review-profile", "accept-profile",
                  "discard-profile", "init", "parse", "confirm", "profile"}:
         return _profile(a, db, root, ui)
     if a.cmd == "import-jobs":
         rows = onboarding.input_json() if str(a.file) == "-" else store.read(a.file)
         with db:
-            return jobs.ingest(db, rows)
+            db.execute("BEGIN IMMEDIATE")
+            session040.check_access(db, a.cmd)
+            result = jobs.ingest(db, rows)
+            for jid in result["ids"]:
+                store.event(db, jid, "imported")
+            return result
     if a.cmd == "search":
         with store.lock(root, "source"):
             return runner.call_source(db, _feed(a.file, a.pages, a.online))
@@ -333,7 +363,7 @@ def dispatch(a, root, db, ui=None):
         return {**store.status(db), "paused_checks": db.execute(
             "SELECT count(*) FROM source_runs WHERE paused=1").fetchone()[0]}
     if a.cmd == "events":
-        return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY seq")]
+        return [dict(r) for r in db.execute("SELECT * FROM events LEFT JOIN event_agent USING(seq) ORDER BY seq")]
     if a.cmd == "todos":
         return [r for r in store.history(db) if r["state"] in TODO]
     if a.cmd in ("history", "export"):
@@ -417,14 +447,32 @@ def main():
         os.umask(0o077)
     args = parser().parse_args()
     try:
-        if args.cmd in ("demo", "doctor"):
-            result = demo(args.export, args.html) if args.cmd == "demo" else doctor(args.check_browser)
+        agent, env = session040.select(args)
+        kind = assistant040.intent(args.text) if args.cmd == "ask" else args.cmd
+        if kind == "help":
+            result = assistant040.HELP
+        elif kind == "demo":
+            result = demo(getattr(args, "export", None), getattr(args, "html", None))
+            if args.cmd == "ask":
+                result["environment_check"] = {"python_supported": sys.version_info >= (3, 10),
+                                               "sqlite": sqlite3.sqlite_version}
+        elif kind == "doctor":
+            result = (doctor(getattr(args, "check_browser", None)) if env == "local" else
+                      {"version": store.VERSION, "python_supported": sys.version_info >= (3, 10),
+                       "next": "仅可运行虚构示例，请在本人电脑核对依赖。"})
         else:
-            root = store.home_path(args.home)
-            use_ui = args.cmd == "guide" or getattr(args, "gui", False)
+            if env != "local":
+                raise ValueError("当前环境仅能体验虚构示例。请先确认使用本地电脑和本地终端。")
+            if kind == "guide" and args.cmd == "ask":
+                args.cmd, args.resume = "guide", None
+            root = store.home_path(session040.data_dir(agent, args.home))
+            use_ui = args.cmd in ("guide", "share") or getattr(args, "gui", False)
             with desktop.session() if use_ui else contextlib.nullcontext() as ui:
-                with contextlib.closing(store.connect(root, ask=ui.ask if ui else None)) as db:
+                with contextlib.closing(store.connect(root, ask=ui.ask if ui else None,
+                                                     agent=agent, environment=env)) as db:
                     result = dispatch(args, root, db, ui)
+        if isinstance(result, dict) and args.cmd in ("doctor", "ask", "demo"):
+            result = dict(result, agent_platform=agent, environment=env)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except KeyboardInterrupt:
