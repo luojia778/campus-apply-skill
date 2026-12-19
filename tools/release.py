@@ -29,6 +29,7 @@ docs/architecture.md docs/verification.md docs/licensing.md
 tests/test_jobs.py tests/test_resume.py tests/test_webforms.py tests/test_workflow.py tests/test_release.py
 tests/test_coordination.py tests/test_discovery.py tests/test_portals.py tests/test_vault.py
 tests/test_contract_scope.py tests/test_receipts.py tests/test_qualification.py tests/test_refresh.py
+tests/test_handoff.py
 tools/check_load.py tools/release.py
 """.split())
 

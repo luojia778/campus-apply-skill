@@ -42,13 +42,18 @@ def _available(channel):
         name = "Google Chrome" if channel == "chrome" else "Microsoft Edge"
         return any((folder/(name+".app")/"Contents/MacOS"/name).is_file()
                    for folder in (Path("/Applications"), Path.home()/"Applications"))
-    return bool(shutil.which("google-chrome" if channel == "chrome" else "microsoft-edge"))
+    names = ("google-chrome", "google-chrome-stable") if channel == "chrome" else (
+        "microsoft-edge", "microsoft-edge-stable")
+    return any(shutil.which(name) for name in names)
 
 
 def environment(check_browser=None):
-    result = {"desktop_browsers": [c for c in ("chrome", "msedge") if _available(c)],
+    result = {"system": sys.platform, "gui_session": (os.name == "nt" or sys.platform == "darwin"
+              or bool(os.environ.get("DISPLAY"))),
+              "desktop_browsers": [c for c in ("chrome", "msedge") if _available(c)],
               "browser_tested": False,
-              "optional_setup": "python -X utf8 scripts/setup_skill.py --prepare",
+              "optional_setup": ("python" if os.name == "nt" else "python3")
+                                + " -X utf8 scripts/setup_skill.py --prepare",
               "runtime_ready": _binary().is_file() and (_runtime()/".ready").is_file()}
     if importlib.util.find_spec("playwright"):
         # Check a local installation without launching a browser or connecting to a session.
@@ -87,22 +92,40 @@ def _valid(path):
         p = path/name
         if not p.is_file() or p.resolve() != p:
             raise ValueError("安装包缺少必要文件或含链接，请重新解压")
-    return {name: hashlib.sha256((path/name).read_bytes()).digest() for name in FILES}
+    return {name: hashlib.sha256((path/name).read_bytes()).hexdigest() for name in FILES}
 
 
-def install(folder):
+def _previous(path):
+    """Recognize the original v0.2.2 package, never replace local edits or extra files."""
+    original = "d55020755b0a1ff7d7df4ba6cbf03e486705a39dea07b29b3eefdae5acdd5d3b"
+    names = set(FILES)
+    allowed = names | {str(p.as_posix()) for name in names for p in Path(name).parents}
+    for item in path.rglob("*"):
+        if (item.is_symlink() or item.resolve() != item
+                or item.relative_to(path).as_posix() not in allowed):
+            return False
+    return hashlib.sha256(json.dumps(_valid(path), sort_keys=True).encode()).hexdigest() == original
+
+
+def install(folder, *, upgrade=False):
     if str(folder).startswith(("\\\\", "//")):
         raise ValueError("请选择本地安装位置")
     folder = Path(folder).expanduser().resolve()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = folder/"campus-apply"
     expected = _valid(BASE)
+    backup = None
     if target.is_symlink() or target.resolve() != target:
         raise ValueError("安装目标为链接，已停止")
     if target.exists():
         if _valid(target) == expected:
             return {"skill": "campus-apply", "installed": False, "current": True}
-        raise ValueError("已存在其他版本。为避免覆盖自定义内容，请选择空项目目录")
+        if not upgrade or not _previous(target):
+            raise ValueError("保留现有安装。仅原版 v0.2.2 可用 --upgrade，其他版本或自定义内容请另选空项目")
+        # Keep old code outside the skill discovery tree, on the same volume.
+        backup = folder.parent/"campus-apply-backup-v0.2.2"
+        if backup.exists() or backup.is_symlink():
+            raise ValueError("已有旧版备份，停止升级")
     with tempfile.TemporaryDirectory(prefix=".install-", dir=folder) as tmp:
         stage = Path(tmp)/"campus-apply"
         for name in FILES:
@@ -110,9 +133,21 @@ def install(folder):
             shutil.copyfile(BASE/name, stage/name)
         if _valid(stage) != expected:
             raise ValueError("安装文件校验未通过")
-        if target.exists() or target.is_symlink():
-            raise ValueError("安装目标在复制时被占用")
-        stage.rename(target)
+        if backup:
+            if target.resolve() != target or not _previous(target) or backup.exists() or backup.is_symlink():
+                raise ValueError("升级时目标已改变，停止操作")
+            target.rename(backup)
+        try:
+            if target.exists() or target.is_symlink():
+                raise ValueError("安装目标在复制时被占用")
+            stage.rename(target)
+        except BaseException:
+            if backup and not target.exists() and not target.is_symlink():
+                backup.rename(target)
+            raise
+    if backup:
+        return {"skill": "campus-apply", "installed": True, "upgraded_from": "0.2.2",
+                "files": len(FILES), "backup": backup.name}
     return {"skill": "campus-apply", "installed": True, "files": len(FILES)}
 
 
@@ -155,6 +190,7 @@ def main():
     group = p.add_mutually_exclusive_group()
     group.add_argument("--user", action="store_true", help="安装到当前用户的 Codex Skills 目录")
     group.add_argument("--project", type=Path, help="安装到指定项目的 .agents/skills")
+    p.add_argument("--upgrade", action="store_true", help="只升级未经改动的 v0.2.2，保留旧版代码")
     p.add_argument("--prepare", action="store_true", help="为此用户安装可选依赖")
     p.add_argument("--wheels", type=Path, help="指定本人信任的离线 wheel 目录")
     p.add_argument("--browser", action="store_true", help="明确下载 Chromium")
@@ -162,6 +198,8 @@ def main():
     args = p.parse_args()
     if os.name != "nt":
         os.umask(0o077)
+    if args.upgrade and not (args.user or args.project):
+        p.error("--upgrade 需要指定 --user 或 --project")
     if args.run is not None:
         if not args.run or any((args.user, args.project, args.prepare, args.wheels, args.browser)):
             p.error("--run 后只填写校招助手命令")
@@ -173,7 +211,7 @@ def main():
     result = {}
     if args.user or args.project:
         folder = args.project/".agents"/"skills" if args.project is not None else user_skills()
-        result.update(install(folder))
+        result.update(install(folder, upgrade=args.upgrade))
     if args.prepare:
         result.update(prepare(wheels=args.wheels, browser=args.browser))
     print(json.dumps(result or environment(), ensure_ascii=False))

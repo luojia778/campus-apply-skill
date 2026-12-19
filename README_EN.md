@@ -4,13 +4,19 @@
 
 A Codex skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.2.2 is a local release candidate.** Offline previews are the default. Each write requires personal approval and final confirmation. This round used fictional data and simulated sites only. Public read-only observations date to v0.2.0. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+**v0.3.0 is a local release candidate.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+
+## Continue a search
+
+> Use $campus-apply to show pending receipts first, then the next five roles. Stay offline and do not submit anything.
+
+The `brief` command returns a short handoff without reading résumé contents. Live actions require a complete posting reviewed in the last 24 hours, explicit confirmation that the job is open, a current preview and personal approval.
 
 ## Try it first
 
 > Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.2.2.html` from the distribution or ask Codex to generate a new report.
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.3.0.html` from the distribution or ask Codex to generate a new report.
 
 | Job | Outcome | Reason |
 | --- | --- | --- |
@@ -22,11 +28,11 @@ The demo runs three fictional jobs through the actual screening and preview code
 
 ## Installation
 
-For upgrades, stop the old foreground queue and back up the private data directory. Install into an empty project to avoid overwriting local changes. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
+For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2 install. It retains the previous copy in `campus-apply-backup-v0.2.2` beside `skills`. For project installs replace `--user` with `--project PATH`. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
 
 Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-1. Verify `campus-apply-v0.2.2.zip` against `SHA256SUMS-v0.2.2.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.2.2.zip` source package instead.
+1. Verify `campus-apply-v0.3.0.zip` against `SHA256SUMS-v0.3.0.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.3.0.zip` source package instead.
 2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
 3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 
@@ -71,7 +77,8 @@ Ask for an offline browser startup check or use `doctor --check-browser msedge`.
 
 ## Platform support and evidence
 
-- **v0.2.2** checks changes to known roles even when a new search would filter them out. Conflicting evidence tied to the same posting invalidates prior approval. Identifiers preserve punctuation and case. Possible legacy collisions require review.
+- **v0.3.0** validates the current receipt status, tenant, write operation, endpoint and payload. Pagination preserves checkpoints when completeness is uncertain.
+- The skill checks changes to known roles even when a new search would filter them out. Conflicting evidence tied to the same posting invalidates prior approval. Identifiers preserve punctuation and case. Possible legacy collisions require review.
 - Preferred majors can remain leads. OfferPai cards without stable links use page-specific caching. Identical titles on consecutive pages do not stop a bounded scan.
 - Counsellor and supervisor contacts stay separate. Education fields tied to a degree cannot take another degree’s school. GPA filtering handles full-width and spaced labels. Check free text and original attachments separately.
 - A receipt needs completed history, the current role’s identifier, a submitted state and an independent reference. Notes and placeholder values cannot establish success.
@@ -83,9 +90,10 @@ Ask for an offline browser startup check or use `doctor --check-browser msedge`.
 | Capability | Evidence | Boundaries |
 | --- | --- | --- |
 | Jinli (锦鲤求职) | Public search index sample and offline files | In line with the [service terms](https://jinliqiuzhi.com/terms/), use indexed summaries or authorized CSV, text, HTML and JSON. A separate callback supports future licensed providers |
-| [OfferPai](https://www.offerpai.com.cn/jobs) (Offer派) | Anonymous live list, filters, resume and detail reads | Explicit opt-in for sharing search terms. Dynamic scroll order can change |
-| Employer sites | Offline structured feeds and a public job detail read | JSON, JSON-LD and single-posting evidence. Login challenges and unclear rules require review |
-| Beisen, Moka and Feishu | Public landing pages and isolated synthetic browser tests | Selected controls, steps mounted on one page, coded options, repeated rows, a single in-form résumé file, profile readback and receipt matching. Coverage varies by adapter |
+| [OfferPai](https://www.offerpai.com.cn/jobs) (Offer派) | Earlier public read in v0.2.0. The visitor list returned HTTP 500 in this round | Explicit opt-in for sharing search terms. Dynamic scroll order can change |
+| [Greenhouse](https://docs.greenhouse.io/job-board.html) | Public board GET verified this round | Local keyword and city filters, hosted listing links only, no writes |
+| Employer sites | Offline feeds and an earlier public posting read | JSON, JSON-LD and single-posting evidence. Login challenges and unclear rules require review |
+| Beisen, Moka and Feishu | Isolated synthetic tests. Sample Feishu detail returned HTTP 404 | Selected controls, steps mounted on one page, coded options, repeated rows, a single in-form résumé file, profile readback and receipt matching. Coverage varies by adapter |
 | Local queue | Real local processes and simulated interruptions | SQLite, single-instance locking, heartbeat, incremental work, bounded retries, manual tasks, statistics and export |
 
 ## Architecture

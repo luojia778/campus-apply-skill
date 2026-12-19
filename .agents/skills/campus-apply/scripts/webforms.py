@@ -76,6 +76,8 @@ def target_url(job, form):
 def _write_target(source, action, mode, code):
     """Small positive grammar; a matching endpoint still needs a reviewed form and payload."""
     target_url({"url": source}, {"url": action})
+    _require(not (_origin(source) == "greenhouse.io" or _origin(source).endswith(".greenhouse.io")),
+             "Greenhouse 仅支持读取公开线索")
     prefix = _tenant(source)
     _require(prefix or _origin(source) not in {"app.mokahr.com", "jobs.feishu.cn"},
              "共享招聘站点未提供可绑定的租户路径，请本人处理")

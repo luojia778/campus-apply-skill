@@ -89,20 +89,30 @@ def parser():
     feed.add_argument("file", type=Path)
     feed.add_argument("--pages", type=int, default=1)
     feed.add_argument("--online", action="store_true")
+    board = add("greenhouse", "匿名只读公开招聘板，关键词和城市留在本地")
+    board.add_argument("board")
+    board.add_argument("--online", action="store_true", required=True)
+    board.add_argument("--keyword", default="")
+    board.add_argument("--city", default="")
     add("jobs", "查看已导入岗位").add_argument("id", type=int, nargs="?")
     official = add("official", "只读核对企业职位公告", gui=True)
     official.add_argument("id", type=int)
     official.add_argument("--url", required=True)
     official.add_argument("--online", action="store_true")
     official.add_argument("--text", type=Path)
+    official.add_argument("--save-notice", type=Path, help="本人同意后将公开公告原文保存到本机新文件")
     official.add_argument("--facts-stdin", action="store_true", help="从标准输入补充已知的岗位标识")
     official.add_argument("--channel", choices=CHANNELS, default="chromium")
     link = add("review-job", "绑定核实后的官网信息")
     link.add_argument("id", type=int)
     link.add_argument("hash")
+    link.add_argument("--notice", type=Path, help="复用本岗核对时保存的原文，不重复录入 JD")
     link.add_argument("--reviewed", required=True, action="store_true")
     add("screen", "按已确认事实初筛", gui=True).add_argument("id", type=int, nargs="?")
     add("grants", "查看授权范围和到期时间")
+    brief = add("brief", "接续上次进度，优先显示待核验事项，不执行申请")
+    brief.add_argument("--limit", type=int, default=5)
+    brief.add_argument("--offset", type=int, default=0)
     add("revoke", "立即撤销单岗或全部待执行授权").add_argument("id", type=int, nargs="?")
     add("protect", "登记已从其他渠道投递的岗位").add_argument("id", type=int)
     for name, hint in (
@@ -287,6 +297,9 @@ def dispatch(a, root, db, ui=None):
     if a.cmd == "search":
         with store.lock(root, "source"):
             return runner.call_source(db, _feed(a.file, a.pages, a.online))
+    if a.cmd == "greenhouse":
+        with store.lock(root, "source"):
+            return discovery.greenhouse(db, a.board, keyword=a.keyword, city=a.city)
     if a.cmd == "index-query":
         return sourcing.index_query(db, a.platform, keyword=a.keyword, city=a.city, degree=a.degree,
                                     major=a.major, graduation_year=a.graduation_year)
@@ -299,9 +312,12 @@ def dispatch(a, root, db, ui=None):
     if a.cmd == "official":
         return sourcing.examine(db, a.id, a.url, online=a.online, path=a.text, channel=a.channel,
                                 facts=onboarding.input_json() if a.facts_stdin else None,
-                                review=ui.review if ui else None)
+                                review=ui.review if ui else None, save_notice=a.save_notice)
     if a.cmd == "review-job":
-        return sourcing.resolve(db, a.id, a.hash, onboarding.input_json())
+        fields = sourcing.review_details(db, a.id, a.hash, onboarding.input_json(), a.notice)
+        return sourcing.resolve(db, a.id, a.hash, fields)
+    if a.cmd == "brief":
+        return flow.brief(db, a.limit, a.offset)
     if a.cmd == "jobs":
         return jobs.get(db, a.id) if a.id is not None else jobs.all_jobs(db)
     if a.cmd == "screen":

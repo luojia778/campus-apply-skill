@@ -277,22 +277,36 @@ _HOST = urlsplit(ENTRY[OFFER]).hostname
 
 def _allowed(request):
     u = urlsplit(request.url)
-    if u.scheme != "https" or u.netloc != _HOST:
+    if (u.scheme != "https" or u.netloc != _HOST or u.fragment or "%" in u.path
+            or "//" in u.path or any(p in {".", ".."} for p in u.path.split("/"))):
         return False
     if request.method == "POST":
-        return request.resource_type == "xhr" and u.path in (_LIST, "/api/job/list/count")
+        return request.resource_type == "xhr" and not u.query and u.path in (_LIST, "/api/job/list/count")
     if request.method != "GET":
         return False
     if request.resource_type == "document":
         return bool(re.fullmatch(r"/jobs(?:/\d+)?/?", u.path))
-    return request.resource_type in ("script", "stylesheet", "xhr", "fetch") and not re.search(
-        r"/(?:login|apply|submit|upload|logout|register)(?:/|$)", u.path, re.I)
+    if request.resource_type in ("script", "stylesheet"):
+        return bool(re.fullmatch(r"/[\w./-]+\.(?:css|m?js)", u.path))
+    return request.resource_type in ("xhr", "fetch") and bool(re.fullmatch(
+        r"/api/(?:public/)?(?:job/(?:detail|info)(?:/\d+)?|job/\d+|job/count|"
+        r"job/(?:industry|category|city)/hot|job/major/options|industries/tree|"
+        r"(?:major|city|industry|category|education|province)/(?:tree|list))", u.path))
 
 
 def _guard(route):
-    if _allowed(route.request):
-        route.continue_()
-    else:
+    if not _allowed(route.request):
+        route.abort()
+        return
+    try:
+        response = route.fetch(max_redirects=0, timeout=18000, headers={
+            "cookie": "", "authorization": "", "referer": ""})
+        if 300 <= response.status < 400:
+            route.abort()
+            return
+        route.fulfill(response=response, headers={k: v for k, v in response.headers.items()
+                                                   if k.lower() != "set-cookie"})
+    except Exception:
         route.abort()
 
 
@@ -315,7 +329,7 @@ def _browser(channel):
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel=None if channel == "chromium" else channel,
-                                         headless=True)
+                                         headless=True, args=["--disable-background-networking"])
             try:
                 context = browser.new_context(locale="zh-CN", service_workers="block",
                                               accept_downloads=False)
@@ -366,11 +380,24 @@ class _Offer:
             has_text=re.compile("^"+re.escape(value)+"$")).first.click)
 
     def open(self, remote):
+        failed = []
+        def observe(response):
+            if (urlsplit(response.url).path == _LIST and not response.ok):
+                failed.append(response.status)
+        self.page.on("response", observe)
         resp = self.page.goto(ENTRY[OFFER], wait_until="domcontentloaded")
         if not resp or not resp.ok:
             raise ValueError("公开岗位入口不可用")
         self._check()
-        self.cards.first.wait_for()
+        for _ in range(60):
+            if failed:
+                raise ValueError(f"公开列表返回 HTTP {failed[0]}，未确认岗位数量。保留断点，请稍后再查")
+            if self.cards.first.is_visible():
+                break
+            self.page.wait_for_timeout(250)
+        else:
+            self._check()
+            raise ValueError("未加载到可核对的公开列表，不能认定没有岗位")
         self._dropdown("招聘分类", "校招")
         if remote.get("city"):
             value = remote["city"].removesuffix("市")
@@ -817,6 +844,50 @@ def collect_authorized(db, platform, *, adapter_id, fetch_page, filters=None,
     with db:
         return _scan(db, key, platform, Provider(), None, filters, pages, 0,
                      reset, checkpoint or db.commit)
+
+
+def greenhouse(db, board, *, keyword="", city=""):
+    """One anonymous public board GET. The local query never leaves this device."""
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", board):
+        raise ValueError("请使用已核对的公开招聘板名称，不接受链接、令牌或路径")
+    raw = json.loads(jobs._read(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs"))
+    rows = raw.get("jobs") if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or len(rows) > 5000:
+        raise ValueError("未能核实公开岗位列表")
+    filters = {k: v for k, v in {"keyword": keyword, "city": city}.items() if v}
+    stats = dict(jobs._stats(), filtered=0, total=len(rows), ids=[])
+    with db:
+        for row in rows:
+            try:
+                if not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] <= 0:
+                    raise ValueError
+                address = jobs._url(row["absolute_url"])
+                if (address.hostname not in {"boards.greenhouse.io", "job-boards.greenhouse.io",
+                                             "job-boards.eu.greenhouse.io"}
+                        or address.path.rstrip("/") != f"/{board}/jobs/{row['id']}"):
+                    raise ValueError
+                item = jobs._clean(dict(url=address._replace(query="", fragment="").geturl(),
+                    title=row["title"], company=row.get("company_name") or "",
+                    city=(row.get("location") or {}).get("name") or "", platform="Greenhouse",
+                    updated_label=row.get("updated_at") or ""))
+                if not item["title"]:
+                    raise ValueError
+            except (ValueError, AttributeError, KeyError, TypeError):
+                stats["invalid"] += 1
+                continue
+            if not jobs._matches(item, filters):
+                jobs.observe(db, item)
+                stats["filtered"] += 1
+                continue
+            result = jobs.ingest(db, [item])
+            for key in jobs._stats():
+                stats[key] += result[key]
+            stats["ids"].extend(result["ids"])
+    stats["ids"] = list(dict.fromkeys(stats["ids"]))
+    meta = raw.get("meta")
+    stats["complete"] = (isinstance(meta, dict) and type(meta.get("total")) is int
+                         and len(rows) == meta["total"] and not stats["invalid"])
+    return stats
 
 
 def search(db, platform, *, keyword="", city="", degree="", major="", graduation_year=None,

@@ -98,6 +98,59 @@ def choices(db, jid, profile):
     return local
 
 
+def brief(db, limit=5, offset=0):
+    """Bounded handoff for a new conversation. No access to profile bodies or drafts."""
+    check(1 <= limit <= 30 and offset >= 0, "每次显示 1 至 30 个岗位，起点不能为负数")
+    summary = store.status(db)
+    hints = {
+        "verify_only": "只核对官网回执，禁止重投",
+        "center_verify_only": "只回读个人中心，禁止重存",
+        "hold_live": "检查上次操作和官网历史，不自动重试",
+        "hold": "检查上次预演中断原因",
+        "center_verified": "已核实个人中心，按需单独预演申请",
+        "center_preview": "核对个人中心预演，未保存",
+        "simulated": "查看本地预演，未申请",
+        "rejected": "跳过，不申请",
+        "verified": "已核实回执，不重复申请",
+        "external": "已登记外部申请，不重复申请",
+    }
+    rows = db.execute("""SELECT j.id,j.body,coalesce(a.state,q.state,'new') AS phase
+                         FROM jobs j LEFT JOIN queue q ON q.job_id=j.id
+                         LEFT JOIN applications a ON a.job_id=j.id
+                         ORDER BY CASE coalesce(a.state,q.state,'new')
+                            WHEN 'verify_only' THEN 0 WHEN 'center_verify_only' THEN 0
+                            WHEN 'hold_live' THEN 1 WHEN 'hold' THEN 2
+                            WHEN 'review' THEN 3 WHEN 'new' THEN 4 WHEN 'rejected' THEN 7
+                            WHEN 'external' THEN 8 WHEN 'verified' THEN 8 ELSE 5 END,
+                            j.id LIMIT ? OFFSET ?""", (limit, offset))
+    items = []
+    for jid, body, state in rows:
+        job = json.loads(body)
+        hint = hints.get(state, "核对官网与硬性要求")
+        if state in ("new", "simulated", "center_preview", "review", "center_verified"):
+            if job.get("conflicts") or job.get("legacy_collision"):
+                hint = "人工核实身份或条件冲突，旧授权不可沿用"
+            elif state == "new" and summary["profile_revision"]:
+                hint = "先本地预演，核对硬性要求"
+            elif state in ("simulated", "center_preview"):
+                try:
+                    check_notice(job)
+                except ValueError:
+                    hint += "。在线操作前须重新核实完整公告和开放状态"
+        items.append(dict(job_id=jid, state=state, next=hint,
+                          **{k: job[k][:100] for k in ("company", "title", "city")}))
+    if summary["pending_profile"]:
+        profile = "先核对未确认的资料草稿"
+    elif not summary["profile_revision"]:
+        profile = "可以先搜岗，筛选前请在本机建档"
+    else:
+        profile = "沿用已确认资料，无需重新导入"
+    end = offset + len(items)
+    return dict(profile=profile, jobs=summary["jobs"], active_grants=summary["active_grants"],
+                applications=summary["applications"], queue=summary["queue"], items=items,
+                next_offset=end if end < summary["jobs"] else None, writes_requested=False)
+
+
 def prepare(revision, profile, job, form, limit, local=()):
     verdict = jobs.screen(profile, job)
     text, plan = "", {}
