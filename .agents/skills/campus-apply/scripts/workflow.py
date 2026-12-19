@@ -219,6 +219,15 @@ def interactive(prompt, expected):
     check(input(prompt).strip() == expected, "Cancelled")
 
 
+def check_notice(job):
+    """Require a fresh, attributable review at public write entry points."""
+    review = job.get("notice_review") or {}
+    check(job.get("employer_reviewed") and review.get("source") in {"public_get", "user_text"}
+          and review.get("evidence") and 0 <= store.stamp() - review["checked"] < 86400
+          and job.get("open") is True and not job.get("conflicts"),
+          "请用 official 和 review-job 核对最近一天的完整公告、开放状态和全部硬性要求")
+
+
 def ready(db, jid, key, action="apply"):
     check(not db.execute("SELECT 1 FROM onboarding").fetchone(),
           "有待确认的资料修改，请先核对再生成新的预演")
@@ -233,6 +242,8 @@ def ready(db, jid, key, action="apply"):
     job, form, plan = data["job"], data["form"], data["plan"]
     revision, profile = store.current(db)
     check(job == jobs.get(db, jid) and revision == data["revision"], "Preview expired")
+    if "notice_review" in job:
+        check_notice(job)
     local = choices(db, jid, profile) if action == "apply" else []
     check(len(local) < profile.get("preferences", {}).get("max_choices", 1), "Employer choice limit reached")
     check(prepare(revision, profile, job, form, data["limit"], local) == data,
@@ -274,7 +285,7 @@ def authorize(db, jid, key, minutes, *, action="apply", ui=None):
         print(json.dumps(data, ensure_ascii=False, indent=2))
         phrase = ("CENTER " if action == "center" else "AUTHORIZE ") + key[:12]
         effects = "仅保存个人中心资料，可能覆盖旧版本" if action == "center" else "填写、上传并提交岗位"
-        interactive(f"本人已核对官网、资料、附件和志愿数。允许{effects}一次（{minutes} 分钟）。输入 {phrase} 确认 > ", phrase)
+        interactive(f"本人已核对岗位仍开放、全部硬性条件、资料、附件和志愿数。允许{effects}一次（{minutes} 分钟）。输入 {phrase} 确认 > ", phrase)
     else:
         check(ui.approve(data, minutes, action) is True, "本人取消授权")
     with db:
@@ -387,7 +398,7 @@ def submit(db, root, jid, *, action="apply", ui=None):
         with db:
             db.execute("BEGIN IMMEDIATE")
             if not one(db, jid) and not center_pending(db, jid) and db.execute(
-                    "SELECT 1 FROM queue WHERE job_id=? AND draft=?", (jid, key)).fetchone():
+                    "SELECT 1 FROM queue WHERE job_id=? AND draft=? AND state<>'review'", (jid, key)).fetchone():
                 store.mark(db, jid, "hold_live", type(exc).__name__, key=key)
         raise
     finally:

@@ -186,9 +186,40 @@ def _previous_lead(old, job):
             and not re.search(r"已关闭|已截止|已结束|已下线|停止招聘", job.get("jd", "")))
 
 
+def _flag(db, jid, job):
+    """Retain the first-class evidence without replacing the historical identity.
+
+    Updating the body also invalidates grants and previews in the same transaction.
+    """
+    old = get(db, jid)
+    old.pop("id")
+    conflicts = old.setdefault("conflicts", [])
+    if job in conflicts:
+        return False
+    conflicts.append(job)
+    db.execute("UPDATE jobs SET body=? WHERE id=?", (_json(old), jid))
+    return True
+
+
+def _identity_conflict(db, matches, job):
+    # Only exact link/code claims reach here. Similar names and manual proposals
+    # must never invalidate a wider set of employers.
+    incoming = _keys(job)
+    for jid in matches:
+        prior = _keys(get(db, jid))
+        if len(matches) > 1 or any(prior[i] and incoming[i] and prior[i] != incoming[i]
+                                   for i in (0, 3)):
+            for affected in sorted(matches):
+                _flag(db, affected, job)
+            return True
+    return False
+
+
 def observe(db, job, *, structured_only=False):
     """A filtered result may still invalidate an existing approval. Never add a lead here."""
     matches, _ = _exact(db, job)
+    if _identity_conflict(db, matches, job):
+        return True
     if len(matches) != 1:
         return False
     jid = matches.pop()
@@ -196,19 +227,16 @@ def observe(db, job, *, structured_only=False):
     old.pop("id")
     if structured_only and ("requirements" not in old or old["requirements"] == job.get("requirements")):
         return False
-    a, b = _keys(old), _keys(job)
-    if any(a[i] and b[i] and a[i] != b[i] for i in (0, 3)):
-        return False
     if not _disagrees(old, job) or job in old.get("conflicts", []) or _previous_lead(old, job):
         return False
-    old.setdefault("conflicts", []).append(job)
-    db.execute("UPDATE jobs SET body=? WHERE id=?", (_json(old), jid))
-    return True
+    return _flag(db, jid, job)
 
 
 def _store(db, job, *, binding=None, reviewed=False):
     company, title, city, code = _keys(job)
     matches, links = _exact(db, job)
+    if binding is None and _identity_conflict(db, matches, job):
+        raise ValueError("岗位身份冲突，已冻结相关预演，请核对原始链接和编号")
     if job.get("listing_only"):
         links = {card_key(job)}
     if not matches and _platform(_url(job["url"]).hostname) and title and company:
@@ -298,6 +326,8 @@ def _store(db, job, *, binding=None, reviewed=False):
             kind = "updated"
     else:
         job["origins"] = [origin]
+        if reviewed:
+            job["employer_reviewed"] = True
         jid = db.execute("""INSERT INTO jobs(body,company_key,title_key,city_key,code)
                            VALUES(?,?,?,?,?)""", (_json(job), *_keys(job))).lastrowid
         kind = "added"
@@ -379,6 +409,17 @@ def excluded_text(value, wanted, suffix=""):
                 re.search(r"除(?:了)?[:(]*" + term + suffix + r"(?:外|的|[)以])", value))
 
 
+def _cet(value):
+    if not isinstance(value, str):
+        return None
+    raw = _norm(value)
+    match = re.fullmatch(r"(?:cet([46])|(?:大学)?英语([四六46])级)", raw)
+    if match:
+        level = match[1] or match[2]
+        return 4 if level in "四4" else 6
+    return None
+
+
 def _condition(profile, field, target):
     """Return True, False or None. Never infer a missing qualification."""
     if field == "min_degree":
@@ -399,13 +440,142 @@ def _condition(profile, field, target):
                 return None
             return False
     if field == "english":
-        need = _norm(target)
-        actual = _norm(profile.get("english") or "")
-        if need and actual and need == actual:
-            return True
-        if need in ("cet4", "cet6") and actual in ("cet4", "cet6"):
-            return int(actual[-1]) >= int(need[-1])
+        actual, need = _cet(profile.get("english")), _cet(target)
+        return actual >= need if actual is not None and need is not None else None
     return None
+
+
+def _clauses(text):
+    text = unicodedata.normalize("NFKC", text).casefold()
+    for part in re.split(r"[。;!?,\r\n|]|但是?|而且|然而|不过|且(?=[须需])", text):
+        if part.strip():
+            yield re.sub(r"\s+", "", part)
+
+
+def _optional(before, after):
+    # Limit the scope of both negation and preference to the named condition.
+    return bool(re.search(r"(?:无需|不必|不要求|不限|不强制|不做要求|优先(?:考虑|招聘)?|加分项)"
+                          r"[:(]*(?:取得|具备|通过|达到|提供|应聘者|学历|英语|考过|持有){0,3}$", before)
+                or re.match(r"[):]*(?:成绩|证书|学历|学位|毕业生?|者|通过者?|及以上|生){0,3}"
+                            r"(?:优先|优选|更佳|加分|可选|非必需|非必须|不强制|不作要求|不限|不是硬性)", after))
+
+
+def _contexts(pattern, clause):
+    # Keep local context bounded even when a page repeats the same keyword.
+    for match in re.finditer(pattern, clause):
+        before = clause[max(0, match.start()-40):match.start()]
+        after = clause[match.end():match.end()+40]
+        if not _optional(before, after):
+            yield before, match[0], after
+
+
+def _years(value):
+    years = set(map(int, re.findall(r"(?<!\d)20\d\d(?!\d)", value)))
+    for start, end in re.findall(r"(20\d\d)[年届]?[-–—~至到](20\d\d)", value):
+        if int(end) < int(start):
+            return set()
+        years.update(range(int(start), int(end)+1))
+    return years
+
+
+def _closed_clause(clause):
+    return bool(re.search(
+        r"(?:岗位|职位|招聘|申请|投递|报名)(?:通道|入口)?(?:状态)?[:为]?(?:现)?已(?:经)?"
+        r"(?:下线|关闭|截止|结束|暂停|过期|招满)|(?:暂停|停止)(?:招聘|投递|报名)|"
+        r"(?:不再|暂不)(?:接受|开放)(?:简历|投递|申请|报名)|"
+        r"^(?:当前状态[:为]?)?已(?:下线|关闭|截止|结束|招满)$|"
+        r"^(?:applications?|position)(?:is|are)?closed$", clause))
+
+
+def notice_closed(text):
+    return any(_closed_clause(clause) for clause in _clauses(text))
+
+
+def notice_checks(job, text):
+    """Flag hard clauses not accounted for by the reviewed facts. Never infer eligibility.
+
+    Reuse this check on the actual vacancy description, not applicant form values.
+    Unsupported thresholds stay with the reviewer, even when the level itself matches.
+    """
+    req = job.get("requirements")
+    req = req if isinstance(req, dict) else {}
+    minimum = _degree(req.get("min_degree"))
+    majors = req.get("majors")
+    majors = {_norm(m) for m in majors} if isinstance(majors, list) else set()
+    years = req.get("graduation_years")
+    years = {y for y in years if type(y) is int} if isinstance(years, list) else set()
+    flags = set()
+    for clause in _clauses(text):
+        if _closed_clause(clause):
+            flags.add("开放状态")
+        for y, m, d in re.findall(r"(?:申请|投递|报名|招聘)?截止(?:时间|日期)?[:为至到]*"
+                                  r"(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})", clause):
+            try:
+                deadline = date(int(y), int(m), int(d))
+                if deadline < date.today() or deadline.isoformat() != job.get("deadline"):
+                    flags.add("截止日期")
+            except ValueError:
+                flags.add("截止日期")
+        degree = r"博士(?:研究生)?|硕士(?:研究生)?|研究生|本科|学士|大专|专科|高中|中专"
+        for before, level, after in _contexts(degree, clause):
+            if re.search(r"(?:服务|辅导|调研|统计|对接|协助|负责|培训|指导|^为)$", before):
+                continue
+            exclusive = re.search(r"(?:仅|只)(?:限|招[聘收]?|接受|面向)[:为]*$", before)
+            if (not before and not after or
+                    exclusive or re.search(r"(?:要求|学历|学位|必须|须为|最低|至少|不低于|全日制|面向|招聘对象)[:为是]*$", before)
+                    or re.match(r"(?:及?以上|或以上|起|学历|学位|毕业生?|及以下|及更高)", after)):
+                if (_degree(level) is None or _degree(level) != minimum
+                        or re.match(r"及以下", after)
+                        or exclusive and not re.match(r"(?:及|或)?以上", after)):
+                    flags.add("学历")
+        english = r"(?:大学)?英语[四六46]级|cet[-‐‑]?[46](?!\d)|(?:大学英语|英语)?四六级|[四六]级"
+        for before, level, after in _contexts(english, clause):
+            if (not before and not after or re.search(
+                    r"(?:必须|需|须|要求|至少|达到|通过|取得|持有|考过|英语|英语水平|外语|不低于)[:为]*$", before)
+                    or re.match(r"(?:通过|及以上|合格|必备|证书|成绩|分数|达标|至少|(?:不能|不得|不)低于|[≥>:]*\d)", after)):
+                need = 4 if re.search("[四4]", level) else 6
+                if (_cet(req.get("english")) != need or re.search(r"\d{2,3}|分以上|分数线", after)
+                        or "四六级" in clause):
+                    flags.add("英语等级或分数")
+        cohort = r"(?<!\d)(?:20\d\d[届年]?[、/和或至到~–—-]){0,8}20\d\d(?:届|年毕业)"
+        for before, period, after in _contexts(cohort, clause):
+            if not re.search(r"(?:服务|辅导|调研|统计|对接)$", before):
+                if not years or years != _years(period) or re.match(r"及[以之][前后]", after):
+                    flags.add("毕业届别")
+        if re.search(r"(?:仅招|仅限|要求|须为|限于|届)[\w、/]{1,40}专业|专业要求[:为]|^专业:", clause):
+            if (not re.search(r"专业不限|不限专业|专业优先|专业要求:?(?:无|不限)|相关专业优先", clause)
+                    and (not majors or not all(m in _norm(clause) for m in majors))):
+                flags.add("专业")
+        if re.search(r"(?<!非)全日制|(?:必须|须|要求|需)(?:持有|取得|具备).{0,16}"
+                     r"(?:资格证|执照|年经验|年工作经验|年实习经验)", clause) and "优先" not in clause:
+            flags.add("其他硬性要求")
+    return ["核对公告中未录全或不一致的条件 " + flag for flag in sorted(flags)]
+
+
+def _independent_checks(job, requirements):
+    """Standalone listing fields are independent evidence, not fallback defaults."""
+    for field, key in (("degree", "min_degree"), ("cohort", "graduation_years"), ("major", "majors")):
+        value = job.get(field)
+        if not value:
+            continue
+        value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value))
+        target = requirements.get(key)
+        if re.fullmatch(r"(?:学历|专业|届别)?不限|不限(?:学历|专业|届别)", value):
+            agrees = target is None
+        elif re.fullmatch(r"[^,;、/]+(?:优先|更佳|加分)", value):
+            continue
+        elif field == "degree":
+            level = _degree(re.sub(r"(?:(?:及|或)?以上)?(?:学历|学位)?$", "", value))
+            agrees = level is not None and level == _degree(target)
+        elif field == "cohort":
+            actual = _years(value)
+            agrees = (bool(actual) and isinstance(target, list) and all(type(y) is int for y in target)
+                      and actual == set(target) and not re.search(r"除外|不招|非|以前|以后|之前|之后", value))
+        else:
+            listed = {_norm(x.removesuffix("专业")) for x in re.split(r"[,;、/或]", value)}
+            agrees = isinstance(target, list) and listed == {_norm(m) for m in target}
+        if not agrees:
+            yield "核对独立字段与硬性要求 " + field
 
 
 def screen(profile, job):
@@ -437,11 +607,16 @@ def screen(profile, job):
     if not isinstance(requirements, dict):
         review.append("从官网核实硬性条件")
     else:
+        if not requirements and not (job.get("employer_reviewed") and job.get("open") is True):
+            review.append("需明确核对官网开放且无硬性条件")
+        discrepancies = notice_checks(job, job.get("jd", ""))
+        discrepancies.extend(_independent_checks(job, requirements))
+        review.extend(discrepancies)
         for field, target in requirements.items():
             met = _condition(profile, field, target)
             if met is None:
                 review.append("硬性条件待核实 " + field)
-            elif not met:
+            elif not met and not discrepancies:
                 reject.append("硬性条件未满足 " + field)
     preferred = job.get("preferred")
     if isinstance(preferred, dict):
@@ -577,7 +752,7 @@ def _read(url):
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError("仅允许公开网络源")
-    request = Request(url, headers={"User-Agent": "CampusApply/0.2.1 (public job search)"})
+    request = Request(url, headers={"User-Agent": "CampusApply/0.3.0 (public job search)"})
     with build_opener(_DirectOnly()).open(request, timeout=12) as response:
         payload = response.read(2_000_001)
         if len(payload) > 2_000_000:
@@ -590,6 +765,40 @@ def _path(obj, path):
         for key in path.split("."):
             obj = obj[key]
     return obj
+
+
+class _Batch(list):
+    def __init__(self, rows, *, more=None, links_only=False):
+        super().__init__(rows)
+        self.more = more
+        self.links_only = links_only
+
+
+def _more(source, raw, n):
+    """Read boolean or page-count signals, never follow an untrusted next URL."""
+    if not isinstance(raw, dict):
+        if "has_more_path" in source or "total_pages_path" in source:
+            raise ValueError("无法读取分页信息")
+        return None
+    signals = []
+    parent = (source.get("items_path") or "").rpartition(".")[0]
+    containers = [raw, _path(raw, parent)] if parent else [raw]
+    containers.extend(obj["pagination"] for obj in containers[:]
+                      if isinstance(obj, dict) and isinstance(obj.get("pagination"), dict))
+    for param, names in (("has_more_path", ("has_more", "hasMore", "hasNextPage")),
+                         ("total_pages_path", ("total_pages", "totalPages"))):
+        values = ([_path(raw, source[param])] if param in source else
+                  [obj[k] for obj in containers if isinstance(obj, dict) for k in names if k in obj])
+        for value in values:
+            if param == "has_more_path" and type(value) is bool:
+                signals.append(value)
+            elif param == "total_pages_path" and type(value) is int and value >= 0:
+                signals.append(n < value)
+            else:
+                raise ValueError("分页字段类型错误")
+    if len(set(signals)) > 1:
+        raise ValueError("分页信号不一致")
+    return signals[0] if signals else None
 
 
 def _page(source, n):
@@ -610,15 +819,16 @@ def _page(source, n):
             parser.close()
             if not parser.items:
                 raise ValueError("未识别公开岗位，请手动导入或检查分页")
-            return parser.items
+            return _Batch(parser.items, links_only=bool(parser.platform) and
+                          all(set(row) <= {"url", "title"} for row in parser.items))
         raw = json.loads(payload)
     rows = _path(raw, source.get("items_path"))
     if not isinstance(rows, list):
         raise ValueError("检查 items_path，必须定位到数组")
     fields = source.get("fields")
     if fields:
-        return [{key: _path(item, path) for key, path in fields.items()} for item in rows]
-    return rows
+        rows = [{key: _path(item, path) for key, path in fields.items()} for item in rows]
+    return _Batch(rows, more=_more(source, raw, n) if "url" in source else None)
 
 
 def search(db, source, pages=1, *, checkpoint=None):
@@ -642,14 +852,27 @@ def search(db, source, pages=1, *, checkpoint=None):
         host = _url(source["url"].replace("{page}", "1")).hostname
         if _platform(host) == "锦鲤求职":
             raise ValueError("锦鲤求职请使用公开索引或本人合法取得的结果文件")
-    key = hashlib.sha256(_json({k: v for k, v in source.items() if k != "reset"}).encode()).hexdigest()
+    if type(source.get("resume_stalled", False)) is not bool:
+        raise ValueError("resume_stalled 只接受布尔值")
+    key = hashlib.sha256(_json({k: v for k, v in source.items()
+                                if k not in {"reset", "resume_stalled"}}).encode()).hexdigest()
     saved = db.execute("SELECT page,last_digest FROM search_cursors WHERE source=?", (key,)).fetchone()
     n, prev = saved if saved and not source.get("reset") else (1, None)
-    stats = dict(_stats(), pages=0, filtered=0, next_page=n, exhausted=False)
+    stats = dict(_stats(), pages=0, filtered=0, next_page=n, exhausted=False, complete=False)
+    delay = source.get("interval_seconds", 1)
+    if type(delay) is not int or not 1 <= delay <= 3600:
+        raise ValueError("请求间隔须为 1 至 3600 秒")
+    # Old cursors contain a single digest. Retain a short window across runs
+    # so a fixed or alternating endpoint cannot keep a worker polling forever.
+    recent = prev.split(",") if prev else []
+    if recent and recent[0] == "paused":
+        if not source.get("resume_stalled"):
+            return dict(stats, ids=[], error="PaginationStalled", resume_required=True)
+        recent.clear()
     seen = {}
     for index in range(pages):
         if index and "url" in source:
-            time.sleep(1)
+            time.sleep(delay)
         try:
             batch = _page(source, n)
             digest = hashlib.sha256(_json(batch).encode()).hexdigest()
@@ -680,14 +903,35 @@ def search(db, source, pages=1, *, checkpoint=None):
             stats[kind] += 1
             seen[jid] = None
         stats["pages"] += 1
-        end = (("url" in source and (not batch or digest == prev or "{page}" not in source["url"]))
-               or ("pages" in source and n == len(source["pages"])))
-        prev, n = (None, 1) if end else (digest, n + 1)
+        more = getattr(batch, "more", None)
+        numbered = "{page}" in source.get("url", "")
+        if "pages" in source:
+            end = n >= len(source["pages"])
+        elif more is not None:
+            end = not more
+        else:
+            end = not batch or not numbered
+        repeated = digest in recent
+        recent = (recent + [digest])[-4:]
+        # A static link index has no trustworthy page contract. Keep its
+        # short scan window, but advance the cursor instead of losing page 3.
+        window = not end and repeated and getattr(batch, "links_only", False)
+        stalled = ("url" in source and not end and (not numbered or
+                   (len(recent) == 4 and recent[:2] == recent[2:] and more is None)
+                   or n >= 1000))
+        prev, n = (None, 1) if end else (",".join(recent), n + 1)
+        if stalled:
+            prev = "paused"
+            stats.update(error="PaginationStalled", resume_required=True)
+        elif window:
+            stats["warning"] = "静态链接重复，本轮探测已用完，需从下一页续查"
+        elif not end and repeated:
+            stats["warning"] = "分页有重复，仍在有界续查"
         db.execute("INSERT OR REPLACE INTO search_cursors VALUES(?,?,?)", (key, n, prev))
         if checkpoint:
             # CLI commits each successful page before the next network wait.
             checkpoint()
-        stats.update(exhausted=end, next_page=n)
-        if end:
+        stats.update(exhausted=end or window, complete=end, next_page=n)
+        if end or window or stalled:
             break
     return dict(stats, ids=list(seen))

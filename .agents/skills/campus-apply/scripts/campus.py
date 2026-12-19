@@ -332,6 +332,7 @@ def dispatch(a, root, db, ui=None):
     if a.cmd == "protect":
         return flow.protect(db, a.id)
     if a.cmd == "authorize":
+        flow.check_notice(store.draft(db, a.hash)["job"])
         return flow.authorize(db, a.id, a.hash, a.minutes,
                               action="center" if a.center else "apply", ui=ui)
     if a.cmd == "preview":
@@ -349,8 +350,8 @@ def dispatch(a, root, db, ui=None):
             flow.check(not (a.saved or a.remote_filters) or a.platform, "请先指定检索平台")
             flow.check(not (a.platform and a.reset), "持续检索不能每轮重置进度")
             sources = [_feed(path, a.pages, a.online) for path in a.feed]
-            flow.check(not any(item["feed"].get("reset") for item in sources),
-                       "持续检索的配置不能每轮重置进度")
+            flow.check(not any(item["feed"].get("reset") or item["feed"].get("resume_stalled")
+                               for item in sources), "持续检索不能每轮重置进度或跳过异常暂停")
             if a.platform:
                 flow.check(a.saved or discovery._platform(a.platform) != discovery.JINLI,
                            "锦鲤持续续查请指定获准保存的结果。公开索引使用 index-query")
@@ -358,6 +359,7 @@ def dispatch(a, root, db, ui=None):
             return runner.watch(db, root, sources, interval=a.interval, delay=a.every, cycles=a.cycles,
                                 check_receipts=a.check_receipts, live=a.live, ui=ui, force=a.retry_paused)
         if a.cmd == "inspect":
+            flow.check_notice(jobs.get(db, a.id))
             result = flow.inspect_site(
                 db, root, a.id, limit=a.limit, url=a.url, history_url=a.history_url,
                 action=a.action, channel=a.channel, mode="center" if a.center else "apply",

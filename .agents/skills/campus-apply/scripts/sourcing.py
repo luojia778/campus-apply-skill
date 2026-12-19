@@ -172,7 +172,9 @@ async def _read_page(url, channel):
                    and not await page.locator("iframe:visible,frame:visible").count(),
                    "请核实跳转或内嵌页面")
             _check(not await page.locator("input[type=password]:visible").count(), "请改用本人核对的公告")
-            return (await page.locator("body").inner_text(timeout=5000))[:35000]
+            text = await page.locator("body").inner_text(timeout=5000)
+            _check(len(text) <= 32000, "公告过长，不能截断核对。请提供获准的完整单岗公告")
+            return text
         finally:
             await browser.close()
 
@@ -193,38 +195,89 @@ def _anchors(job, facts):
     return dict(zip(fields, proposed))
 
 
+_JOB_LABEL = re.compile(r"(?:当前|本次)?(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job\s+ID)"
+                        r"(?:[ \t]*[:：][ \t]*|[ \t]+)([A-Za-z0-9_-]{1,80})(?=$|[\s，,。；;、|])", re.I | re.ASCII)
+
+
+def _notice_identity(text, fields):
+    """Return the current job codes and the complete body to bind to a review.
+
+    Accept a labelled field, or a strict title/company/city/code header in a
+    plain-text export. Never search the prose for an isolated matching code.
+    """
+    text = text.replace("\r\n", "\n").strip()
+    names = [fields[k].strip() for k in ("title", "company", "city")]
+    header = r"\s+".join(map(re.escape, names))
+    compact = (re.match(header + r"\s+(?!(?i:Job\s+ID))([A-Za-z0-9_-]{1,80})\s+(.+)$", text, re.S)
+               if all(names) else None)
+    codes = set()
+    if compact:
+        codes.add(compact[1])
+    # A field may follow the company/title/location on the same line. Anything
+    # else preceding the label (notes, referral to another role) is ambiguous.
+    for part in re.split(r"[\n，,。；;、|]", text):
+        for match in _JOB_LABEL.finditer(part):
+            prefix = part[:match.start()].strip()
+            for name in sorted(names, key=len, reverse=True):
+                prefix = prefix.replace(name, "", 1)
+            if not prefix.strip():
+                codes.add(match[1])
+            elif not re.search(r"备注|说明|其他|另一个|原岗位|推荐|历史|回执|关联", prefix):
+                codes.add(None)  # An unclassified ID cannot corroborate another one.
+    # The only field sequence omitted from the digest is an exact match
+    # against the *bound* identity. An altered header never hashes as the JD.
+    same_header = compact and compact[1] == fields.get("job_code", "").strip()
+    return codes, compact[2].strip() if same_header else text
+
+
+def _proof(source, binding, url, body):
+    return store.digest(["notice-v2", source, binding, url, store.digest(body)])
+
+
 def inspect_text(db, jid, url, text, source, facts=None):
     """Report matching signals only. Hard requirements still need explicit review."""
     host = employer_url(url).hostname
     job = jobs.get(db, jid)
     with db:
         db.execute("DELETE FROM observations WHERE job_id=?", (jid,))
-    _check(0 < len(text) <= 100_000, "请提供完整且不超过十万字的单岗公告")
+    _check(0 < len(text.strip()) <= 32000, "请提供完整且不超过 32000 字符的单岗公告")
     _check(not re.search(r"人机验证|验证码登录|滑块|访问受限|访问过于频繁|登录后查看|captcha", text, re.I),
            "页面要求登录或验证，停止读取")
-    closed = re.search(r"岗位已下线|职位已下线|停止招聘|投递已截止|招聘已结束|(?:招聘|岗位|职位)已关闭", text)
+    closed = jobs.notice_closed(text)
     # Store only a content digest and matching results. Never persist or echo page HTML.
     anchors = _anchors(job, {} if facts is None else facts)
     words = jobs._norm(text)
     matched = {field: bool(value) and value in words for field, value in anchors.items()}
-    code = (facts or {}).get("job_code") or job.get("job_code")
-    if code:
-        matched["job_code"] = bool(re.search(
-            r"(?<![A-Za-z0-9_-])" + re.escape(code.strip()) + r"(?![A-Za-z0-9_-])", text, re.I))
+    fields = {**job, **(facts or {})}
+    code = anchors["job_code"]
+    codes, body = _notice_identity(text, fields)
+    matched["job_code"] = bool(code) and codes == {code}
     complete = (all(matched[k] for k in ("company", "title", "city")) and
-                (not anchors["job_code"] or matched["job_code"]) and
+                ((not code and not codes) or matched["job_code"]) and
                 len(words) >= 30 and len(words) > sum(map(len, anchors.values())) + 10)
+    same_link = jobs._link_key(job["url"]) == jobs._link_key(url)
+    changed = (same_link and job.get("jd") and
+               _notice_identity(job["jd"], fields)[1] != body)
+    if (complete and closed) or (same_link and (changed or closed or (code and not matched["job_code"]))):
+        # An observation may invalidate old authority, but must never silently
+        # replace reviewed facts or retain a page containing private content.
+        snapshot = dict(company=job["company"], title=job["title"], city=job["city"],
+                        url=url, platform="企业官网", job_code=code,
+                        jd="公告待核 sha256:" + store.digest(text))
+        if closed:
+            snapshot["open"] = False
+        if len(codes) == 1 and None not in codes:
+            snapshot["job_code"] = next(iter(codes))
+        with db:
+            jobs.observe(db, jobs._clean(snapshot))
+        job = jobs.get(db, jid)
     if closed:
-        if complete:
-            with db:
-                jobs.observe(db, jobs._clean(dict(company=job["company"], title=job["title"],
-                    city=job["city"], job_code=code or "", url=url, open=False, platform="企业官网")))
         raise ValueError("公告显示职位可能已经关闭")
     clues = [line.strip()[:180] for line in text.splitlines() if
              re.search(r"学历|学位|专业|届毕业|毕业时间|毕业生|本科|硕士|博士|英语|四六级|CET|必备|优先|截止|职位编号", line)]
     clues = [s for s in clues if not re.search(r"@|[0-9]{10}|https?://|密码|密钥", s, re.I)]
     binding = store.digest([job, anchors])
-    proof = store.digest([source, binding, url, store.digest(text)]) if complete else None
+    proof = _proof(source, binding, url, body) if complete else None
     with db:
         db.execute("DELETE FROM observations WHERE job_id=?", (jid,))
         if complete:
@@ -233,7 +286,7 @@ def inspect_text(db, jid, url, text, source, facts=None):
     return {"job_id": jid, "host": host, "source": source, "signals": matched,
             "excerpts_for_review": clues[:12], "evidence": proof, "characters": len(text),
             "next": ("对照完整公告核实主体、岗位、城市、编号与全部硬性要求。摘要不能证明满足条件。"
-                     if complete else "信息不足。核对完整公告和 --facts-stdin 所指定的岗位标识后重试。")}
+                     if complete else "核对完整公告及 --facts-stdin 标识，职位编号须独立展示并精确匹配。")}
 
 
 def examine(db, jid, url, *, online=False, path=None, channel="chromium", facts=None, review=None):
@@ -261,7 +314,8 @@ def resolve(db, jid, proof, details):
     """Link manually checked employer facts. Do not manufacture facts from excerpts."""
     _check(isinstance(details, dict) and not details.keys() - {
         "company", "title", "city", "job_code", "jd", "requirements", "preferred", "optional",
-        "published", "deadline", "open", "company_type", "industry", "location", "travel", "salary"
+        "published", "deadline", "open", "company_type", "industry", "location", "travel", "salary",
+        "degree", "major", "cohort"
     }, "仅接收核对后的官网岗位字段")
     _check(all(isinstance(details.get(k), str) and details[k].strip()
                for k in ("company", "title", "city", "jd")) and isinstance(details.get("requirements"), dict),
@@ -274,9 +328,20 @@ def resolve(db, jid, proof, details):
         binding = store.digest([before, _anchors(before, facts)])
         _check(proof and row and row["evidence"] == proof and row["job_hash"] == binding
                and 0 <= store.stamp() - row["checked"] < 86400, "依据已变化或超过一天，请重新核对公告")
+        _, body = _notice_identity(details["jd"], {**before, **facts})
+        _check(proof == _proof(row["source"], binding, row["url"], body),
+               "JD 必须保留本次核对的完整公告正文，不能用摘要替换")
         _check(not db.execute("SELECT 1 FROM applications WHERE job_id=?", (jid,)).fetchone(),
                "已投的岗位不可重新绑定")
         item = dict(details, url=row["url"], platform="企业官网")
+        if before.get("job_code"):
+            item.setdefault("job_code", before["job_code"])
+        if jobs._link_key(before["url"]) == jobs._link_key(row["url"]):
+            # Omission is not a correction. Keep independently supplied employer
+            # fields for screen(), without promoting an aggregator's search tags.
+            for key in ("degree", "major", "cohort"):
+                if before.get(key) and not str(item.get(key, "")).strip():
+                    item[key] = before[key]
         if not before.get("listing_only") and before["url"] != row["url"]:
             item["source_url"] = before["url"]
         result = (jobs.resolve_listing(db, jid, item) if before.get("listing_only")
@@ -284,8 +349,12 @@ def resolve(db, jid, proof, details):
         _check(result["ids"] == [jid] and not result["invalid"], "岗位归属冲突，请检查编号和主体")
         after = jobs.get(db, jid)
         _check(after["url"] == row["url"] and after.get("requirements") == details["requirements"]
+               and after.get("job_code", "") == item.get("job_code", "").strip()
                and all(after[k] == details[k].strip() for k in ("company", "title", "city", "jd")),
                "官网记录未能与原线索唯一匹配")
+        after.pop("id")
+        after["notice_review"] = {k: row[k] for k in ("evidence", "checked", "source")}
+        db.execute("UPDATE jobs SET body=? WHERE id=?", (store.pack(after), jid))
         db.execute("DELETE FROM observations WHERE job_id=?", (jid,))
         store.event(db, jid, "employer_reviewed")
         return {"job_id": jid, "source": row["source"], "reviewed": True, "authorized": False}

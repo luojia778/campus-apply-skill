@@ -106,7 +106,9 @@ def preview_text(data):
                   "SHA-256　" + doc["sha256"]]
     if plan.get("missing"):
         lines.append("待核对　" + "、".join(plan["missing"]))
-    lines.extend(("", "岗位要求", job["jd"], "", "浏览器中的页面脚本可能在输入时读取资料。"))
+    lines.extend(("", "请核对招聘仍开放、全部硬性条件与原公告",
+                  str(job.get("requirements", "尚未确认")), "截止日　" + job.get("deadline", "未披露"),
+                  job["jd"], "", "浏览器中的页面脚本可能在输入时读取资料。"))
     return "\n".join(lines)
 
 

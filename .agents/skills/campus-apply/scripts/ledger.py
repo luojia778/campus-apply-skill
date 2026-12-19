@@ -14,7 +14,7 @@ import vault
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 
 
 def pack(value):
@@ -180,6 +180,15 @@ def connect(root, ask=None):
             if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(202)").rowcount:
                 db.execute("DELETE FROM grants")
                 jobs.reindex_codes(db)
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(300)").rowcount:
+                # Evidence, contracts and visible approval changed. Keep all historical
+                # drafts and pending write intents available for read-only verification.
+                db.execute("DELETE FROM grants")
+                db.execute("DELETE FROM observations")
+                db.execute("""UPDATE queue SET state='review',fingerprint=NULL,
+                              reason='版本已升级，请重新核实公告并预演'
+                              WHERE state IN ('simulated','center_preview')
+                              AND job_id NOT IN (SELECT job_id FROM applications)""")
             db.execute("DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)")
     except BaseException:
         db.close()

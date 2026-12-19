@@ -540,7 +540,7 @@ class SyntheticPortals(unittest.TestCase):
         self.assertEqual(workflow.preview(db, jid)["state"], "review")
         text = "虚构样例招聘单位\n研发实习\n上海\n职位编号 LAB42\n任职要求 本科及以上学历，负责示例模块的开发和测试工作。"
         evidence = sourcing.inspect_text(db, jid, JOB["url"], text, "user_text", {"job_code": "LAB42"})
-        sourcing.resolve(db, jid, evidence["evidence"], dict(item, job_code="LAB42", jd=text,
+        sourcing.resolve(db, jid, evidence["evidence"], dict(item, job_code="LAB42", jd=text, open=True,
                                                            requirements={"min_degree": "本科"}))
         self.assertEqual(jobs.get(db, jid)["url"], JOB["url"])
         ui = Mock()

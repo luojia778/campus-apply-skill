@@ -48,11 +48,67 @@ def _origin(url):
     return parts.netloc
 
 
+def _tenant(url):
+    """Recognize explicit tenant prefixes, without decoding ambiguous separators."""
+    parts = urlsplit(url)
+    path = parts.path
+    _require(not re.search(r"//|(?:^|/)\.{1,2}(?:/|$)|[;]|%(?:2e|2f|5c|25)", path, re.I),
+             "官网路径存在歧义，请本人确认")
+    namespaces = r"/(?:campus-recruitment|social-recruitment|tenants?|compan(?:ies|y)|orgs?|employers?)"
+    prefix = re.match(namespaces + r"/[a-zA-Z0-9_-]{1,100}(?=/|$)", path)
+    remainder = path[prefix.end():] if prefix else path
+    _require(not re.search(namespaces + r"(?:/|$)", unquote(remainder), re.I),
+             "无法明确官网租户")
+    _require(not re.search(r"(?:^|[?&#;])(?:tenant|company|org|employer)(?:_?id|_?code)?=",
+                           unquote(parts.query + "#" + parts.fragment), re.I),
+             "不支持通过参数选择企业的共享地址")
+    return prefix[0] if prefix else ""
+
+
 def target_url(job, form):
     """A reviewed form may have a different path on the exact same origin."""
     url = form.get("url", job["url"])
     _require(_origin(url) == _origin(job["url"]), "申请页与职位不在同一来源")
+    _require(_tenant(job["url"]) == _tenant(url), "禁止跨招聘租户或丢失租户标识")
     return url
+
+
+def _write_target(source, action, mode, code):
+    """Small positive grammar; a matching endpoint still needs a reviewed form and payload."""
+    target_url({"url": source}, {"url": action})
+    prefix = _tenant(source)
+    _require(prefix or _origin(source) not in {"app.mokahr.com", "jobs.feishu.cn"},
+             "共享招聘站点未提供可绑定的租户路径，请本人处理")
+    _require(not any(c in action for c in "?#%"), "不支持含参数、片段或编码的提交接口")
+    path = urlsplit(action).path[len(prefix):]
+    path = re.sub(r"^/api(?:/v[1-9][0-9]?)?(?=/)", "", path)
+    if mode == "apply":
+        role = re.fullmatch(r"/(?:jobs?|positions?)/([a-zA-Z0-9_-]{1,100})/apply/?", path)
+        _require(re.fullmatch(r"/(?:apply|submit|applications?/submit|submit-application)/?", path)
+                 or role and role[1] == code, "无法确认该接口仅用于当前职位申请，请本人处理")
+    else:
+        _require(mode == "center" and re.fullmatch(r"/(?:resume|profile|curriculum)/save/?", path),
+                 "个人中心只允许明确的简历保存接口")
+
+
+def _binding(job, form, preview):
+    # Captures the reviewed endpoint, account, role, control mappings, values and file digests.
+    # Local choice counts are checked independently before and after final confirmation.
+    bound = {k: v for k, v in preview.items() if k not in {"write_binding", "local_choices"}}
+    return sha256(json.dumps([job, form, bound], sort_keys=True).encode()).hexdigest()
+
+
+def _validate_write(job, form, preview, mode):
+    _write_target(job["url"], form["action"], mode, form["code"])
+    _require(preview.get("write_binding") == _binding(job, form, preview),
+             "官网、职位、提交接口、字段或附件与预演不同，请重新核对并授权")
+    names = [f["name"] for f in (form["fields"] | form.get("files", {})).values()]
+    _require(all(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.\[\]-]{0,99}", n)
+                 and not re.search(r"(?:^|[.\[])(?:_?method|action|operation|command|intent|op|"
+                                   r"tenant|(?:company|job|position|tenant|employer|org)_?(?:id|code)|"
+                                   r"delete|withdraw|cancel|password|token)(?:$|[\].])", n, re.I)
+                 for n in names) and len({n.casefold() for n in names}) == len(names),
+             "不支持有歧义、涉及操作控制或身份切换的字段")
 
 
 def _platform(url):
@@ -172,10 +228,13 @@ def plan(profile, job, tailored, form):
             documents[key], _ = _document(file)
         except (OSError, ValueError, KeyError, TypeError):
             missing.append(key)
-    return dict(values=values, files=documents, missing=missing, education_levels=levels,
-                partial_education=len(original.get("education", [])) != len(profile.get("education", [])),
-                max_choices=profile.get("preferences", {}).get("max_choices", 1),
-                account=profile.get("email", ""), platform=_platform(job.get("url", "")))
+    preview = dict(values=values, files=documents, missing=missing, education_levels=levels,
+                   partial_education=_partial_education(original),
+                   max_choices=profile.get("preferences", {}).get("max_choices", 1),
+                   account=profile.get("email", ""), platform=_platform(job.get("url", "")))
+    if form.get("action"):
+        preview["write_binding"] = _binding(job, form, preview)
+    return preview
 
 
 def _selectors(config, names):
@@ -184,15 +243,16 @@ def _selectors(config, names):
              and len(set(selectors)) == len(selectors), "缺少明确且互不重复的 CSS 选择器")
 
 
-def validate_live(job, form, plan):
+def validate_live(job, form, plan, *, read_only=False):
     """Check an opt-in contract without opening a browser."""
     if "adapter" in form:
         import portals
-        return portals.validate(job, form, plan, "apply")
+        return portals.validate(job, form, plan, "apply", read_only=read_only)
     origin = _origin(target_url(job, form))
     history = form.get("history", {})
     _require(_origin(history.get("url")) == origin == _origin(form.get("action")),
              "回执页和提交接口须在官网同源")
+    target_url(job, history)
     _require(form.get("channel", "chromium") in {"chromium", "msedge", "chrome"}, "浏览器通道不受支持")
     _require(not plan["missing"] and plan["values"] and plan["account"]
              and all(isinstance(job.get(k), str) and job[k].strip()
@@ -208,6 +268,8 @@ def validate_live(job, form, plan):
     _selectors({k: field.get("selector") for k, field in
                 (form["fields"] | form.get("files", {})).items()},
                form["fields"].keys() | form.get("files", {}).keys())
+    if not read_only:
+        _validate_write(job, form, plan, "apply")
 
 
 def _one(scope, selector):
@@ -218,6 +280,20 @@ def _one(scope, selector):
 
 def _text(scope, selector):
     return _one(scope, selector).inner_text().strip()
+
+
+_EXCLUDED = (".remark,.note,[data-note],[data-remark],.other-job,.related-jobs,.recommendations,"
+             ".old-status,.previous-status,[data-current=false],[aria-current=false]")
+_TIMELINE = ".timeline,.history-steps,.status-history,.progress-history,[data-timeline]"
+_CURRENT = ".current-status,.current-step,[data-current-status],[aria-current=true],[aria-current=step]"
+
+
+def _job_code(scope, selector):
+    node = _one(scope, selector)
+    _require(node.evaluate("""(n, skip) => !n.closest(skip)""",
+                           _EXCLUDED + "," + _TIMELINE + ",.receipt,.reference,[data-receipt]") is True,
+             "职位编号不能来自备注、历史或回执")
+    return node.inner_text().strip()
 
 
 def _identity(page, url, job, form, plan, history=False):
@@ -232,7 +308,7 @@ def _identity(page, url, job, form, plan, history=False):
     if not history:
         _require(_text(page, form["title"]) == job["title"]
                  and _text(page, form["city"]) == job["city"]
-                 and _text(page, form["job_code"]) == form["code"], "官网岗位信息不一致")
+                 and _job_code(page, form["job_code"]) == form["code"], "官网岗位信息不一致")
 
 
 def _open(page, url, selector):
@@ -275,6 +351,65 @@ def history_complete(page, body, *, explicit=False):
               + '.pagination,.semi-pagination,.ant-pagination')].some(
             n=>n.getClientRects().length && getComputedStyle(n).visibility!=='hidden')""", explicit) is True,
              "官网记录尚无可靠的加载完成证据")
+
+
+_MARKERS = dict(skip=_EXCLUDED, timeline=_TIMELINE, current=_CURRENT)
+_RECORD_CELLS = r"""(row, {skip,timeline,current}) => {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const fields = [], seen = new Set();
+    for (let t; t = walker.nextNode();) {
+        const n = t.parentElement, value = t.nodeValue.trim();
+        if (!value || !n.getClientRects().length || getComputedStyle(n).visibility !== 'visible'
+            || n.closest(skip)) continue;
+        const past = n.closest(timeline), active = n.closest(current);
+        if (past && (!active || !past.contains(active))) continue;
+        const status = active || n.closest('.status,.application-status,.delivery-status,[data-status]');
+        const code = n.closest('[data-job-code],.job-code');
+        const field = status || code;
+        if (field && row.contains(field)) {
+            if (seen.has(field)) continue;
+            seen.add(field);
+            const label = field.innerText.trim();
+            if (status) {
+                fields.push('当前状态：' + label.replace(/^(?:当前)?(?:申请|投递)?状态\s*[:：]\s*/, ''));
+            } else {
+                fields.push(/^[A-Za-z0-9_-]+$/.test(label) ? '职位编号：'+label : label);
+            }
+        } else {
+            fields.push(value);
+        }
+    }
+    return fields.filter(s => !/^(?:备注|说明|旧进度|历史状态|上次状态|原状态|note)\s*[:：]/i.test(s));
+}"""
+
+
+def _bound_receipt(page, row, spec, status, code):
+    """A selector pointing into an old timeline cannot authorize a receipt."""
+    nodes = {k: row.locator("css=" + spec[k]).element_handle()
+             for k in ("job_code", "title", "city", "status", "reference")}
+    return page.evaluate(r"""({row, nodes, markers, status, code, submitted}) => {
+        const cells = (""" + _RECORD_CELLS + r""")(row, markers);
+        const fields = Object.values(nodes);
+        if (fields.some(n => !n || !row.contains(n) || n.closest(markers.skip)
+            || fields.some(m => m !== n && n.contains(m)))) return false;
+        if (new Set(fields).size !== fields.length || nodes.job_code.closest('.reference,.receipt,[data-receipt]'))
+            return false;
+        for (const n of fields) {
+            const past = n.closest(markers.timeline);
+            if (past && (n !== nodes.status || !n.closest(markers.current))) return false;
+        }
+        const states = [];
+        for (const value of cells) {
+            const id = value.match(/^(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job ID)\s*[:：]?\s*(.*)$/i);
+            if (id && id[1] !== code) return false;
+            if (/^(?:(?:当前)?(?:申请|投递)?状态|当前节点)\s*[:：]/.test(value)
+                || submitted.includes(value)
+                || /^(?:未|投递未|提交未|申请未|草稿|待提交|投递失败|提交失败|已?撤回|已?取消|not submitted|draft)/i.test(value))
+                states.push(value.replace(/^(?:(?:当前)?(?:申请|投递)?状态|当前节点)\s*[:：]\s*/, ''));
+        }
+        return states.length === 1 && states[0] === status;
+    }""", dict(row=row.element_handle(), nodes=nodes, markers=_MARKERS, status=status,
+               code=code, submitted=sorted(_SUBMITTED))) is True
 
 
 def valid_receipt(value, code=""):
@@ -326,7 +461,9 @@ def _records(page, job, form, plan, before):
         same_role = title == job["title"] and city == job["city"]
         if same_role or same_code:
             _require(not before, "已有相似投递记录，请人工核对")
-            _require(same_role and code == form["code"] and _text(row, spec["status"]) in _SUBMITTED,
+            status = _text(row, spec["status"])
+            _require(same_role and code == form["code"] and status in _SUBMITTED
+                     and _bound_receipt(page, row, spec, status, code),
                      "投递记录信息不一致或状态待确认")
             receipt = _text(row, spec["reference"])
             _require(valid_receipt(receipt, code), "回执编号须人工核实")
@@ -359,17 +496,61 @@ def _confirm(confirm, mode="apply"):
     _require(accepted is True, "未确认操作")
 
 
+def _partial_education(profile):
+    settings = resume.display_settings(profile)
+    return settings["education"] != "all" or not settings["show_associate"]
+
+
 def complete_education_required(text):
-    for clause in re.split(r"[。；;!?！？]", text):
-        compact = re.sub(r"\s+", "", clause).casefold()
-        if re.search(r"(?:无需|不用|无须|不必|不要求).{0,6}(?:完整|全部|所有)", compact):
-            continue
-        if re.search(r"(?:完整|全部|所有|每段|所有阶段).{0,8}(?:教育|学历|学习经历)|"
-                     r"(?:教育经历|教育背景|学历经历|学历信息|学习经历).{0,14}(?:填全|完整|全部|不得遗漏|逐段)|"
-                     r"(?:从|自)(?:高中|中专|大专|专科|本科)(?:开始|起|填写|填起|阶段起)|"
-                     r"(?:full|complete)education(?:al)?history", compact):
-            return True
+    """Scope exemptions to the education instruction, not another document in the sentence."""
+    subject = r"(?:教育(?:经历|背景|履历|信息|史)|学历(?:经历|信息)?(?!证)|学习经历|求学经历|履历)"
+    extent = r"(?:完整|全部|所有|每段|每一段|各阶段|逐条|逐项|逐段|一一|填全|无遗漏|不(?:得|能|可)遗漏)"
+    start = (r"(?:从|自)(?:初中|高中|职高|中专|大专|专科|本科|大学)(?:阶段)?"
+             r"(?:开始|起|填写|填起|至今|到现在|至现在)")
+    exemption = r"(?:无需|不用|无须|不必|不(?:强制)?要求|不需要|可不|免于|不强制)"
+    for sentence in re.split(r"[。；;!?！？\n]", text):
+        context = False
+        for clause in re.split(r"[,，]|但(?:是)?|然而|不过", re.sub(r"\s+", "", sentence).casefold()):
+            # A waiver for certificates does not cancel a requirement to list studies.
+            clause = re.sub(r"(?:全部|完整|所有)?(?:学历|学位|教育)?(?:证明|证书|材料)", "|", clause)
+            if re.search(r"(?:full|complete)education(?:al)?history", clause) and not re.search(
+                    r"notrequired|norequirement|optional|donot", clause):
+                return True
+            for part in clause.split("|"):
+                if not part:
+                    continue
+                if re.search(exemption + r".{0,8}(?:" + subject + "|" + extent + "|" + start + ")", part) or \
+                        re.search(r"(?:仅|只)(?:需)?(?:填(?:写)?|提供)?最高学历|选填|可选|非必填", part):
+                    context = False
+                    continue
+                has_subject = bool(re.search(subject, part))
+                if re.search(start, part) or ((has_subject or context) and re.search(extent, part)):
+                    return True
+                context = has_subject
     return False
+
+
+def _education_notice(page, partial):
+    _require(not partial or not complete_education_required(page.locator("body").inner_text()),
+             "官网要求完整教育经历，请本人核对并调整展示范围")
+
+
+def _announcement(page, job):
+    """Only inspect visible vacancy notices on the already authorized page."""
+    import jobs
+    text = page.evaluate(r"""() => [...document.querySelectorAll(
+        '.job-description,.job-requirements,.job-status,.position-description,.position-status,' +
+        '[data-job-description],[data-job-status],[role=alert],p,span,div,li,strong,h1,h2,h3')]
+      .filter(n => !n.closest('nav,footer,aside,[role=listbox],label,[contenteditable],[role=option]') &&
+         !n.querySelector('form,[role=form],input,textarea,select') &&
+         n.getClientRects().length && getComputedStyle(n).visibility === 'visible')
+      .filter(n => n.matches('.job-description,.job-requirements,.job-status,.position-description,' +
+         '.position-status,[data-job-description],[data-job-status],[role=alert]') ||
+         (!n.childElementCount && /岗位|职位|投递|招聘|申请|报名|仅招|仅限|必须|任职要求/.test(n.innerText)))
+      .map(n => n.innerText).join('\n')""")
+    _require(len(text) <= 50000, "岗位提示过长，请本人核实")
+    flags = jobs.notice_checks(job, text)
+    _require(not flags, "网页职位条件需重新核对：" + "、".join(flags))
 
 
 def _check_ownership(node):
@@ -395,8 +576,13 @@ def _check_ownership(node):
 def _fill(page, job, form, plan, preflight=None, payload=None):
     """Inspect the entire mapped form; without a callback, only read back."""
     scope = _one(page, form["form"])
-    _require(not plan.get("partial_education") or not complete_education_required(page.locator("body").inner_text()),
-             "该页面要求完整教育经历，请本人核对展示范围")
+    if preflight:
+        _announcement(page, job)
+    _require(scope.evaluate(r"""(el, url) => el.tagName === 'FORM' && !el.target &&
+        !el.noValidate && el.action === url && el.method === 'post' &&
+        !!el.getAttribute('action') && !/[\s\\%?#;]|(?:^|\/)\.{1,2}(?:\/|$)/.test(el.getAttribute('action'))
+        """, form["action"]), "提交接口发生变化")
+    _education_notice(page, plan.get("partial_education"))
     controls = scope.locator("input:not([type=hidden]):not([type=submit]),textarea,select")
     fields = form["fields"] | form.get("files", {})
     _require(controls.count() == len(fields), "控件数量改变，请重新核对表单")
@@ -424,6 +610,7 @@ def _fill(page, job, form, plan, preflight=None, payload=None):
         seen.add(index)
         if preflight:
             _check(preflight)
+            _education_notice(page, plan.get("partial_education"))
         if key in form.get("files", {}):
             _require(kind == "file", "附件控件已改变")
             meta = plan["files"].get(key)
@@ -460,6 +647,9 @@ def _fill(page, job, form, plan, preflight=None, payload=None):
         _require(node.evaluate("el => el.validity.valid"), "官网字段校验失败")
     _require(scope.evaluate("el => el.tagName === 'FORM' && el.checkValidity()"),
              "必填项或格式未通过官网校验")
+    _education_notice(page, plan.get("partial_education"))
+    if payload is not None:
+        _announcement(page, job)
     return scope
 
 
@@ -501,6 +691,7 @@ class _Policy:
     """Limit browser traffic to one host and one explicitly armed POST."""
     def __init__(self, url, login_action=None):
         self.host, self.login_action, self.post = _origin(url), login_action, None
+        self.source, self.operation, self.code = url, "apply", None
         if login_action is not None:
             _require(_origin(login_action) == self.host, "登录接口必须与登录页同源")
             self._auth_path(login_action)
@@ -603,10 +794,14 @@ class _Policy:
                     _require(req.frame == self.history_frame and allowed,
                              "仅允许重新核对历史")
                 else:
-                    _require(req.method == "POST" and req.frame == self.form_frame
-                             and (req.is_navigation_request() or self.spa and req.resource_type in {"xhr", "fetch"})
+                    _require(self.post and req.method == "POST" and req.frame == self.form_frame
                              and req.url == self.post, "未授权提交请求")
                     self.post = None
+                    _write_target(self.source, req.url, self.operation, self.code)
+                    _require((not self.spa and req.is_navigation_request()
+                              or self.spa and req.resource_type in {"xhr", "fetch"})
+                             and not any(k.lower().startswith("x-") for k in req.headers),
+                             "请求类型或附加请求头未经核对")
                     _match_payload(req, self.payload)
             elif self.manual and req.method == "POST":
                 self._manual_auth(req)
@@ -700,7 +895,7 @@ def verify(job, form, plan, user_dir):
     if "adapter" in form:
         import portals
         return portals.verify(job, form, plan, user_dir, "apply")
-    validate_live(job, form, plan)
+    validate_live(job, form, plan, read_only=True)
     try:
         with _browser(target_url(job, form), user_dir, form.get("channel", "chromium")) as (ctx, _):
             return _records(ctx.new_page(), job, form, plan, before=False)
@@ -716,9 +911,11 @@ def _button(scope, form):
     _require(button.inner_text().strip() in {"提交申请", "确认投递", "正式提交",
                                              "Submit application", "Submit Application"}
              and button.is_enabled(), "请核对提交按钮")
-    _require(button.evaluate("""(el, url) => el.tagName === 'BUTTON' && el.type === 'submit'
+    _require(button.evaluate(r"""(el, url) => el.tagName === 'BUTTON' && el.type === 'submit'
         && !el.name && el.form === el.closest('form')
         && el.form.action === url && el.form.method === 'post'
+        && el.form.getAttribute('action') && !/[\s\\%?#;]|(?:^|\/)\.{1,2}(?:\/|$)/.test(el.form.getAttribute('action'))
+        && !el.form.target && !el.hasAttribute('formtarget')
         && !el.hasAttribute('formaction') && !el.hasAttribute('formmethod') && !el.hasAttribute('formenctype')
         && !el.formNoValidate && !el.form.noValidate""", form["action"]), "提交接口发生变化")
     return button
@@ -734,6 +931,7 @@ def live(job, form, plan, user_dir, guard, preflight=None, confirm=None):
     _check(preflight)
     url = target_url(job, form)
     with _browser(url, user_dir, form.get("channel", "chromium")) as (ctx, policy):
+        policy.code = form["code"]
         history, page = ctx.new_page(), ctx.new_page()
         _records(history, job, form, plan, before=True)
         _open(page, url, form["form"])
@@ -747,15 +945,19 @@ def live(job, form, plan, user_dir, guard, preflight=None, confirm=None):
         scope = _fill(page, job, form, plan, payload=policy.payload)
         button = _button(scope, form)
         _identity(page, url, job, form, plan)
+        validate_live(job, form, plan)
+        _education_notice(page, plan.get("partial_education"))
         # The caller atomically persists a verification-only state before arming.
         _check(guard)
         try:
             policy.post = form["action"]
             with page.expect_response(
-                    lambda r: r.url == form["action"] and r.request.method == "POST"):
+                    lambda r: r.url == form["action"] and r.request.method == "POST") as posted:
                 button.click(timeout=1500)
-            policy.post = None
+            _require(policy.post is None and posted.value.ok, "写入结果待核实")
             return _records(history, job, form, plan, before=False)
         except Exception:
             # Never infer success from a click, response code or a success toast.
             return dict(verified=False, receipt="")
+        finally:
+            policy.post = None

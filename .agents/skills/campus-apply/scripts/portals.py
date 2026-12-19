@@ -4,7 +4,6 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
 
 import webforms as web
 import resume
@@ -85,11 +84,14 @@ def _check_page(page, url):
 def _identity(page, url, job, account, *, mode, code=None):
     _check_page(page, url)
     # Do not use values we just filled as evidence of identity.
-    texts = page.evaluate("""() => [...document.querySelectorAll(
-        'header *,nav *,h1,h2,h3,.account,.user-email,.company-name,.job-code,.city,.location,.title,[data-account]'
-    )].filter(e => !e.closest('form,[role=form]') && e.getClientRects().length &&
+    texts = page.evaluate("""skip => [...document.querySelectorAll(
+        'header *,nav *,h1,h2,h3,.account,.user-email,.company-name,.job-code,[data-job-code],'
+        + '.city,.location,.title,[data-account]'
+    )].filter(e => !e.closest(skip) && !e.querySelector(skip) && e.getClientRects().length &&
         getComputedStyle(e).visibility === 'visible')
-      .map(e=>e.innerText.trim()).filter(s=>s && s.length < 150)""")
+      .map(e=>e.matches('.job-code,[data-job-code]') && /^[A-Za-z0-9_-]+$/.test(e.innerText.trim())
+          ? '职位编号：'+e.innerText.trim() : e.innerText.trim()).filter(s=>s && s.length < 150)""",
+          web._EXCLUDED + "," + web._TIMELINE + ",form,[role=form],.receipt,.reference,[data-receipt]")
     normalized = {_clean(t) for t in texts}
     _require(job["company"] in normalized, "官网企业名称不一致或未独立展示")
     email = account.get("account") or account.get("email")
@@ -103,15 +105,15 @@ def _identity(page, url, job, account, *, mode, code=None):
     _require((email and email_slots == {email.casefold()}) or (not email_slots and phone_ok),
              "请先登录并核对完整账号或锁定手机号")
     if mode == "apply":
-        combined = {m[1] for t in normalized if (m := re.fullmatch(
-            re.escape(job["title"]) + r"\s*[(（]([A-Za-z0-9_-]{2,80})[)）]", t))}
+        combined = {m[1] for t in texts if (m := re.fullmatch(
+            re.escape(job["title"]) + r"\s*[(（]([A-Za-z0-9_-]{1,80})[)）]", t))}
         _require((job["title"] in normalized or combined) and job["city"] in normalized,
                  "申请页未精确显示岗位和城市")
-        candidates = combined | {m[1] for t in normalized if (m := re.fullmatch(
-            r"(?:(?:岗位|职位)(?:编码|编号|代码)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{2,80})", t))}
+        candidates = combined | {m[1] for t in texts if (m := re.fullmatch(
+            r"(?:(?:岗位|职位)(?:编码|编号|代码|ID)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{1,80})",
+            t, re.I | re.ASCII))}
         if code:
-            _require((not candidates or candidates == {code}) and (code in normalized or code in candidates),
-                     "申请页职位编号不一致")
+            _require(candidates == {code}, "申请页职位编号不一致或未独立展示")
         else:
             _require(len(candidates) == 1, "请补充官网职位编号")
             code = candidates.pop()
@@ -148,6 +150,10 @@ def _root(page):
 
 # Read labels, constraints and programmatic field names only. Never snapshot page values.
 _INVENTORY = r"""(root, w) => {
+    const raw = root.getAttribute('action');
+    if (root.tagName === 'FORM' && (!raw || /[\s\\%?#;]|(?:^|\/)\.{1,2}(?:\/|$)/.test(raw)
+        || root.method !== 'post' || root.target || root.noValidate)) return null;
+    if (root.tagName !== 'FORM' && (raw || root.hasAttribute('method'))) return null;
     const panels = [...root.querySelectorAll(w.step + ',[role=tabpanel],[data-step]')];
     const items = [...root.querySelectorAll('input, textarea, select')];
     const ownerOk = !root.elements || [...root.elements].every(e => root.contains(e));
@@ -309,22 +315,18 @@ def _expand(page, policy, job, account, mode, code, adapter, url, targets, prefl
 
 
 def _same(job, url):
-    url = web.target_url(job, {"url": url})
-    # Moka can host multiple employers under one origin.
-    tenant = re.compile(r"^/(?:campus-recruitment|social-recruitment)/([^/]+)/")
-    expected, actual = (tenant.match(urlsplit(link).path) for link in (job["url"], url))
-    _require(not expected or not actual or expected[1] == actual[1], "禁止跨招聘租户")
-    return url
+    return web.target_url(job, {"url": url})
 
 
 def _trim_file(spec):
     return {k: v for k, v in spec.items() if k not in {"path", "sha256"}}
 
 
-def _contract(job, form, mode):
+def _contract(job, form, mode, *, read_only=False):
     _require(mode in _FINAL and form.get("mode") == mode, "投递和个人中心权限不同")
-    _require(form.keys() == {"adapter", "mode", "channel", "url", "code", "action", "history",
-                             "fields", "files", "steps", "reads", "assets"},
+    _require(form.get("transport", "form") in {"form", "spa"} and
+             form.keys() - {"transport"} == {"adapter", "mode", "channel", "url", "code", "action",
+                                            "history", "fields", "files", "steps", "reads", "assets"},
              "页面适配配置不完整或包含未知字段")
     _require(form["adapter"] in _WIDGETS and form["adapter"] == web._platform(job["url"])
              and form["channel"] in ("msedge", "chromium", "chrome"), "站点或浏览器不匹配")
@@ -335,20 +337,13 @@ def _contract(job, form, mode):
              and all(re.fullmatch(r"[a-f0-9]{64}", h) for h in form["assets"]), "只读资源范围无效")
     for url in (form["url"], form["action"], *form["reads"]):
         _same(job, url)
-    path = urlsplit(form["action"]).path
-    _require(not re.search(r"(?i)login|auth|register|withdraw|delete|cancel|remove", path)
-             and "%" not in path and ".." not in path and "#" not in form["action"],
-             "目标接口不是允许的招聘操作")
+    if not read_only:
+        web._write_target(job["url"], form["action"], mode, form["code"])
     if mode == "apply":
-        _require(re.search("apply|application|submit|deliver|candidate|recruit", path, re.I)
-                 and not re.search("profile|saveResume|save-resume", path, re.I),
-                 "请确认接口用于正式岗位申请")
         _require(form["history"].keys() == {"url"}, "缺少官网投递历史")
         _same(job, form["history"]["url"])
     else:
-        _require(not form["history"] and re.search(r"resume|profile|curriculum", path, re.I)
-                 and not re.search(r"apply|application|submit|deliver", path, re.I),
-                 "个人中心只允许明确的简历保存接口")
+        _require(not form["history"], "个人中心与投递历史必须隔离")
     _require(type(form["steps"]) is int and 1 <= form["steps"] <= 10, "步骤数有误")
     _require(isinstance(form["fields"], dict) and form["fields"]
              and isinstance(form["files"], dict) and not form["files"].keys() & form["fields"].keys(),
@@ -373,6 +368,10 @@ def discover(job, profile, user_dir, *, url, history_url, action, channel, mode,
         policy.restrict([first], reads, discover=True)
         page = context.new_page()
         _go(page, first)
+        if mode == "apply":
+            web._announcement(page, job)
+        partial = web._partial_education(profile)
+        web._education_notice(page, partial)
         if mode == "apply" and not history_url:
             history_url = _link(page, "history", job, False)
         target = first
@@ -383,18 +382,19 @@ def discover(job, profile, user_dir, *, url, history_url, action, channel, mode,
         code = _identity(page, target, job, profile, mode=mode, code=job.get("job_code"))
         _require(code, "请从官网职位详情补充职位编号")
         displayed = resume.display_profile(profile)
-        if len(displayed.get("education", [])) != len(profile.get("education", [])):
-            _require(not web.complete_education_required(page.locator("body").inner_text()),
-                     "官网要求完整教育经历，请本人核对并调整展示范围")
+        if mode == "apply" and target != first:
+            web._announcement(page, job)
+        web._education_notice(page, partial)
         fields, files, steps, detected = _expand(
             page, policy, job, profile, mode, code, adapter, target,
             {g: len(displayed.get(g) or []) for g in _GROUPS})
+        web._education_notice(page, partial)
         _require(action or detected, "页面未明确提供提交接口，请本人核对后提供同源 POST 地址")
         _require(not action or not detected or action == detected, "官网提交地址与指定接口不同")
         history = {}
         form = dict(adapter=adapter, mode=mode, channel=channel, url=target, action=action or detected,
                     code=code, history=history, fields=fields, files=files, steps=steps,
-                    reads=reads, assets=[])
+                    reads=reads, assets=[], transport="form" if detected else "spa")
         if mode == "apply":
             history["url"] = history_url or _link(page, "history", job, True)
             policy.documents.add(history["url"].partition("#")[0])
@@ -425,15 +425,41 @@ def plan(profile, job, tailored, form):
     files = {k: {n: v for n, v in spec.items() if n != "step"} for k, spec in form["files"].items()}
     result = web.plan(profile, job, tailored, dict(fields=fields, files=files))
     result.update(phone=profile.get("phone"), mode=form["mode"], steps=form["steps"])
+    result["write_binding"] = web._binding(job, form, result)
     return result
 
 
-def validate(job, form, preview, mode):
-    _contract(job, form, mode)
+def validate(job, form, preview, mode, *, read_only=False):
+    _contract(job, form, mode, read_only=read_only)
     _require(preview.get("mode") == mode and preview["platform"] == form["adapter"]
              and preview["steps"] == form["steps"] and not preview["missing"] and preview["values"]
              and (preview["account"] or preview["phone"]) and preview["files"].keys() == form["files"].keys()
              and all(job.get(k) for k in ("title", "city", "company")), "请重新预演并补齐信息")
+    if not read_only:
+        web._validate_write(job, form, preview, mode)
+
+
+def _current_submission(cells):
+    """Require one current state, or a single unambiguous compact record.
+
+    DOM history/notes have already been separated from the current fields.
+    Unknown layouts cannot turn a past progress milestone into success.
+    """
+    states = []
+    marked = False
+    for value in cells:
+        match = re.fullmatch(r"(?:(?:当前)?(?:投递|申请)?状态|当前节点|Current status)\s*[:：]\s*(.*)",
+                             value, re.I)
+        if match:
+            marked = True
+            states.append(match[1])
+        elif value in web._SUBMITTED or re.match(
+                r"^(?:未|投递未|提交未|申请未|草稿|待提交|投递失败|提交失败|已?撤回|已?取消|已关闭|"
+                r"已撤销|not submitted|draft|withdrawn|failed|cancelled)", value, re.I):
+            states.append(value)
+    if len(states) != 1 or states[0] not in web._SUBMITTED:
+        return False
+    return marked or (len(cells) in (4, 5) and cells[3] == states[0])
 
 
 def _records(page, job, form, preview, before):
@@ -454,21 +480,17 @@ def _records(page, job, form, preview, before):
     for i in range(count):
         row = rows.nth(i)
         _require(row.is_visible(), "存在不可见的投递记录")
-        cells = [_clean(value) for value in row.evaluate("""row => [...row.querySelectorAll('*')]
-            .filter(n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible'
-              && !n.closest('.remark,.note,[data-note],[data-remark]') && !n.children.length)
-            .map(n=>n.matches('[data-job-code],.job-code') && /^[A-Za-z0-9_-]+$/.test(n.innerText.trim())
-              ? '职位编号：'+n.innerText.trim() : n.innerText)""")]
+        cells = [value.strip() for value in row.evaluate(web._RECORD_CELLS, web._MARKERS)]
         parts = set(cells)
-        text = row.inner_text()
         code = form["code"]
         codes = {m[1] for v in cells if (m := re.fullmatch(
-            r"(?:(?:职位|岗位)(?:编号|编码|代码)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{1,80})", v, re.I))}
+            r"(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{1,80})",
+            v, re.I | re.ASCII))}
         codes.update(m[1] for v in cells if (m := re.fullmatch(
             re.escape(job["title"]) + r"\s*[(（]([A-Za-z0-9_-]{1,80})[)）]", v)))
         # Also support the compact, ordered title / city / code / state / reference layout.
         if (len(cells) == 5 and cells[:2] == [job["title"], job["city"]]
-                and cells[3] in web._SUBMITTED and re.fullmatch("[A-Za-z0-9_-]{1,80}", cells[2])):
+                and _current_submission(cells) and re.fullmatch("[A-Za-z0-9_-]{1,80}", cells[2])):
             codes.add(cells[2])
         has_code = code in codes
         role = (job["title"] in parts or f"{job['title']}({code})" in parts
@@ -476,26 +498,27 @@ def _records(page, job, form, preview, before):
         city = job["city"] in parts
         if has_code or role and city:
             _require(not before, "官网存在相似记录，禁止重复投递")
-            _require(codes == {code} and role and city and len(parts & web._SUBMITTED) == 1
-                     and not re.search("撤回|撤销|草稿|取消|失败|已关闭", text), "官网回执信息不一致")
+            _require(codes == {code} and role and city and _current_submission(cells),
+                     "官网回执信息不一致或当前状态待确认")
             refs = [m[1] for v in cells if (m := re.fullmatch(
                 r"(?:投递编号|回执编号|申请编号|申请单号|Application ID)\s*[:：]?\s*(.*)", v, re.I))]
             _require(len(refs) == 1 and web.valid_receipt(refs[0], code), "缺少唯一的回执编号")
             matches.append(refs[0])
         if before:
-            values = row.evaluate("""row => ['code','title','city'].map(k=>{
+            values = row.evaluate("""(row, skip) => ['code','title','city'].map(k=>{
                 const nodes=[...row.querySelectorAll('[data-job-'+k+'],.job-'+k)]
-                  .filter(n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible');
+                  .filter(n=>!n.closest(skip) && n.getClientRects().length &&
+                      getComputedStyle(n).visibility==='visible');
                 return nodes.length===1 ? nodes[0].innerText.trim() : '';
-            })""")
+            })""", web._EXCLUDED + "," + web._TIMELINE)
             if not all(values):
                 # Unlabelled columns are only useful for an unambiguous known record.
                 known = [(r.get("raw_code", r["code"]), r["title"], r["city"])
                          for r in preview.get("local_choices", [])
                          if r["code"] and r.get("raw_code", r["code"]) in (parts | codes)
                          and r["title"] in parts and r["city"] in parts]
-                _require(len(known) == 1 and parts & web._SUBMITTED
-                         and all(not v or v.casefold() == k.casefold() for v, k in zip(values, known[0])),
+                _require(len(known) == 1 and _current_submission(cells)
+                         and all(not v or v == k for v, k in zip(values, known[0])),
                          "无法核实官网岗位明细")
                 values = known[0]
             other, title, location = values
@@ -514,7 +537,8 @@ def _records(page, job, form, preview, before):
 def _shape_unchanged(page, form):
     fields, files, steps, action = _shape(page, form["adapter"], form["mode"])
     _require(fields == form["fields"] and files == {k: _trim_file(v) for k, v in form["files"].items()}
-             and steps == form["steps"] and (not action or action == form["action"]),
+             and steps == form["steps"] and
+             action == (None if form.get("transport") == "spa" else form["action"]),
              "网页结构、绑定或提交地址改变，需重新识别并授权")
     return _root(page)
 
@@ -560,9 +584,7 @@ def _verified_value(node, spec, value):
 
 
 def _readback(root, form, preview, reopened=False):
-    _require(not preview.get("partial_education") or
-             not web.complete_education_required(root.page.locator("body").inner_text()),
-             "官网要求完整教育经历，请本人核对")
+    web._education_notice(root.page, preview.get("partial_education"))
     expected = {}
     for name, spec in form["fields"].items():
         node = _node(root, name)
@@ -585,9 +607,9 @@ def _readback(root, form, preview, reopened=False):
 def _fill_steps(page, job, form, preview, preflight):
     for step in range(form["steps"]):
         root = _shape_unchanged(page, form)
-        _require(not preview.get("partial_education") or
-                 not web.complete_education_required(page.locator("body").inner_text()),
-                 "官网要求完整教育经历，请本人核对")
+        web._education_notice(page, preview.get("partial_education"))
+        if form["mode"] == "apply":
+            web._announcement(page, job)
         for name, spec in (form["fields"] | form["files"]).items():
             if spec["step"] != step:
                 continue
@@ -597,6 +619,7 @@ def _fill_steps(page, job, form, preview, preflight):
             web._check_ownership(node)
             _identity(page, form["url"], job, preview, mode=form["mode"], code=form["code"])
             web._check(preflight)
+            web._education_notice(page, preview.get("partial_education"))
             if name in form["files"]:
                 meta, payload = web._document(spec)
                 _require(preview["files"][name] == meta, "附件已变更，请重新预演")
@@ -626,6 +649,7 @@ def _fill_steps(page, job, form, preview, preflight):
         if step + 1 < form["steps"]:
             _identity(page, form["url"], job, preview, mode=form["mode"], code=form["code"])
             web._check(preflight)
+            web._education_notice(page, preview.get("partial_education"))
             _button(root, _NEXT).click()
     return root
 
@@ -660,7 +684,8 @@ def execute(job, form, preview, user_dir, guard, preflight, confirm, mode):
             _records(review, job, form, preview, True)
         _go(page, form["url"])
         policy.seal(page, review, form["history"].get("url", form["url"]))
-        policy.spa = True
+        policy.spa = form.get("transport") == "spa"
+        policy.operation, policy.code = mode, form["code"]
         _expand(page, policy, job, preview, mode, form["code"], form["adapter"], form["url"],
                 _groups(form["fields"]), preflight)
         root = _fill_steps(page, job, form, preview, preflight)
@@ -675,6 +700,10 @@ def execute(job, form, preview, user_dir, guard, preflight, confirm, mode):
         root = _shape_unchanged(page, form)
         policy.payload = _readback(root, form, preview)
         button = _button(root, _FINAL[mode], final=True).element_handle()
+        if mode == "apply":
+            web._announcement(page, job)
+        web._education_notice(page, preview.get("partial_education"))
+        validate(job, form, preview, mode)
         web._check(guard)
         try:
             policy.post = form["action"]
@@ -690,7 +719,7 @@ def execute(job, form, preview, user_dir, guard, preflight, confirm, mode):
 
 
 def verify(job, form, preview, user_dir, mode):
-    validate(job, form, preview, mode)
+    validate(job, form, preview, mode, read_only=True)
     try:
         with web._browser(form["url"], user_dir, form["channel"]) as (ctx, policy):
             _restrict(policy, form)

@@ -26,7 +26,7 @@ def _record(db, identity, operation, delay, *, force=False):
     count = ((row["attempts"] if row and not force else 0) + 1) if failure else 0
     now = store.stamp()
     success = (row["successful"] if row else None) if failure else now
-    paused = count >= 3 or failure in {"PermissionError", "ValueError"}
+    paused = count >= 3 or failure in {"PermissionError", "ValueError", "PaginationStalled"}
     next_try = now + delay * 2**min(count, 3)
     with db:
         db.execute("INSERT OR REPLACE INTO source_runs VALUES(?,?,?,?,?,?)",
