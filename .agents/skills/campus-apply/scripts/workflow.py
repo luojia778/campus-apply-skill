@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import jobs
 import ledger as store
 import resume
+import sourcing
 import vault
 import webforms
 
@@ -134,7 +135,7 @@ def brief(db, limit=5, offset=0):
                 hint = "先本地预演，核对硬性要求"
             elif state in ("simulated", "center_preview"):
                 try:
-                    check_notice(job)
+                    check_notice(dict(job, id=jid))
                 except ValueError:
                     hint += "。在线操作前须重新核实完整公告和开放状态"
         items.append(dict(job_id=jid, state=state, next=hint,
@@ -146,7 +147,12 @@ def brief(db, limit=5, offset=0):
     else:
         profile = "沿用已确认资料，无需重新导入"
     end = offset + len(items)
-    return dict(profile=profile, jobs=summary["jobs"], active_grants=summary["active_grants"],
+    searches = []
+    for source, page, cursor in db.execute("""SELECT source,page,last_digest FROM search_cursors
+          WHERE page>1 AND last_digest IS NOT NULL ORDER BY rowid DESC LIMIT 10"""):
+        paused = (json.loads(cursor)["recent"] if cursor.startswith("{") else cursor) == "paused"
+        searches.append(dict(source_id=source[:12], next_page=page, resume_required=paused))
+    return dict(profile=profile, jobs=summary["jobs"], searches=searches, active_grants=summary["active_grants"],
                 applications=summary["applications"], queue=summary["queue"], items=items,
                 next_offset=end if end < summary["jobs"] else None, writes_requested=False)
 
@@ -274,11 +280,22 @@ def interactive(prompt, expected):
 
 def check_notice(job):
     """Require a fresh, attributable review at public write entry points."""
-    review = job.get("notice_review") or {}
-    check(job.get("employer_reviewed") and review.get("source") in {"public_get", "user_text"}
-          and review.get("evidence") and 0 <= store.stamp() - review["checked"] < 86400
-          and job.get("open") is True and not job.get("conflicts"),
-          "请用 official 和 review-job 核对最近一天的完整公告、开放状态和全部硬性要求")
+    review = job.get("notice_review")
+    message = "请用 official 和 review-job 核对最近一天的完整公告、开放状态和全部硬性要求"
+    check(isinstance(review, dict) and job.get("employer_reviewed") is True
+          and job.get("open") is True and not job.get("conflicts")
+          and not job.get("listing_only") and not job.get("legacy_collision")
+          and isinstance(job.get("requirements"), dict)
+          and type(job.get("id")) is int and job["id"] > 0
+          and all(isinstance(job.get(k), str) and job[k].strip()
+                  for k in ("company", "title", "city", "jd", "url")), message)
+    proof, at, source = (review.get(k) for k in ("evidence", "checked", "source"))
+    check(source in ("public_get", "user_text") and type(at) is int
+          and 0 <= store.stamp() - at < 86400
+          and isinstance(proof, str) and len(proof) == 64
+          and all(c in "0123456789abcdef" for c in proof)
+          and review.get("record_hash") == sourcing.record_hash(job["id"], job, proof, at, source)
+          and not jobs.notice_closed(job["jd"]), message)
 
 
 def ready(db, jid, key, action="apply"):
@@ -295,8 +312,7 @@ def ready(db, jid, key, action="apply"):
     job, form, plan = data["job"], data["form"], data["plan"]
     revision, profile = store.current(db)
     check(job == jobs.get(db, jid) and revision == data["revision"], "Preview expired")
-    if "notice_review" in job:
-        check_notice(job)
+    check_notice(job)
     local = choices(db, jid, profile) if action == "apply" else []
     check(len(local) < profile.get("preferences", {}).get("max_choices", 1), "Employer choice limit reached")
     check(prepare(revision, profile, job, form, data["limit"], local) == data,
@@ -347,7 +363,7 @@ def authorize(db, jid, key, minutes, *, action="apply", ui=None):
                                  AND (job_id IS NULL OR job_id=?)""", (checkpoint, jid)).fetchone(),
               "核对期间收到撤销请求，未创建授权")
         ready(db, jid, key, action)
-        expires = store.stamp() + 60 * minutes
+        expires = min(store.stamp() + 60 * minutes, data["job"]["notice_review"]["checked"] + 86400)
         db.execute("INSERT OR REPLACE INTO grants VALUES(?,?,?,?,0)",
                    (jid, key, secrets.token_hex(16), expires))
         db.execute("INSERT OR REPLACE INTO grant_scopes VALUES(?,?)", (jid, action))

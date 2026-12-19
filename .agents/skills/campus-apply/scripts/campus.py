@@ -9,6 +9,11 @@ import sqlite3
 import sys
 import tempfile
 
+# Isolated mode omits the script directory. Import only from the installed
+# module directory, never from the caller's current working directory.
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import desktop
 import discovery
 import jobs

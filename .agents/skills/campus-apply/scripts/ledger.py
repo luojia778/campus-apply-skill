@@ -14,7 +14,7 @@ import vault
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.3.0"
+VERSION = "0.3.1-alpha"
 
 
 def pack(value):
@@ -180,7 +180,8 @@ def connect(root, ask=None):
             if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(202)").rowcount:
                 db.execute("DELETE FROM grants")
                 jobs.reindex_codes(db)
-            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(300)").rowcount:
+            db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(300)")
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(301)").rowcount:
                 # Evidence, contracts and visible approval changed. Keep all historical
                 # drafts and pending write intents available for read-only verification.
                 db.execute("DELETE FROM grants")

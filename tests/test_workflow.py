@@ -68,20 +68,27 @@ class Journal(unittest.TestCase):
                 workflow.authorize(self.db, 1, key, 1)
             live.assert_not_called()
 
-    def fake_grant(self):
+    def fake_grant(self, *, reviewed=True):
         # Mock only the reserved-example-host prohibition in this isolated journal.
         form = contract()
         self.profile.update(name="虚构测试", email="person@example.org", phone="00000",
                             education=[], projects=[], internships=[], awards=[], certificates=[])
         ledger.confirm(self.db, self.profile)
-        item = dict(self.items[0], title="隔离演示岗位", company="演示实验室",
+        item = dict(self.items[0], title="隔离演示岗位", company="演示实验室", platform="企业官网",
                     url=HOST+"/demo", job_code=form["code"])
         with self.db:
             self.jid = jobs.ingest(self.db, [item])["ids"][0]
         self.form = form
         self.item = item
+        if reviewed:
+            details = {k: item[k] for k in ("title", "company", "city", "job_code", "jd",
+                                            "requirements", "preferred", "optional")}
+            details["open"] = True
+            text = " ".join(item[k] for k in ("title", "company", "city", "job_code", "jd"))
+            proof = sourcing.inspect_text(self.db, self.jid, item["url"], text, "user_text")
+            sourcing.resolve(self.db, self.jid, proof["evidence"], details)
         key = workflow.preview(self.db, self.jid, form)["preview"]
-        with self.assertRaisesRegex(ValueError, "Demo"):
+        with self.assertRaisesRegex(ValueError, "Demo" if reviewed else "official"):
             workflow.ready(self.db, self.jid, key)
         for name in ("stdin", "stdout"):
             # Replace stream objects as some test runners wrap their methods.
@@ -92,6 +99,8 @@ class Journal(unittest.TestCase):
         substitute = patch.object(workflow, "urlsplit")
         substitute.start().return_value.hostname = "fixture.local"
         self.addCleanup(substitute.stop)
+        if not reviewed:
+            return key
         with patch("builtins.input", return_value="AUTHORIZE " + key[:12]):
             workflow.authorize(self.db, self.jid, key, 1)
         return key

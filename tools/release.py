@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = ".agents/skills/campus-apply/"
-VERSION = "0.3.0"
+VERSION = "0.3.1-alpha"
 SKILL = """
 LICENSE SKILL.md agents/openai.yaml
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
@@ -25,11 +25,11 @@ scripts/onboarding.py scripts/vault.py scripts/desktop.py scripts/setup_skill.py
 FILES = sorted([PREFIX + f for f in SKILL] + """
 .gitattributes .gitignore README.md README_EN.md requirements.txt LICENSE CHANGELOG.md SECURITY.md CONTRIBUTING.md
 .github/ISSUE_TEMPLATE/bug_report.md .github/PULL_REQUEST_TEMPLATE.md
-docs/architecture.md docs/verification.md docs/licensing.md
+docs/architecture.md docs/verification.md docs/licensing.md docs/alpha.md
 tests/test_jobs.py tests/test_resume.py tests/test_webforms.py tests/test_workflow.py tests/test_release.py
 tests/test_coordination.py tests/test_discovery.py tests/test_portals.py tests/test_vault.py
 tests/test_contract_scope.py tests/test_receipts.py tests/test_qualification.py tests/test_refresh.py
-tests/test_handoff.py
+tests/test_handoff.py tests/test_guard031.py tests/test_source031.py tests/test_receipts031.py tests/test_notice031.py
 tools/check_load.py tools/release.py
 """.split())
 

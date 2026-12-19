@@ -4,7 +4,7 @@
 
 A Codex skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.3.0 is a local release candidate.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+**v0.3.1-alpha is a local release candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
 
 ## Continue a search
 
@@ -16,7 +16,7 @@ The `brief` command returns a short handoff without reading résumé contents. L
 
 > Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.3.0.html` from the distribution or ask Codex to generate a new report.
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.3.1-alpha.html` from the distribution or ask Codex to generate a new report.
 
 | Job | Outcome | Reason |
 | --- | --- | --- |
@@ -28,11 +28,11 @@ The demo runs three fictional jobs through the actual screening and preview code
 
 ## Installation
 
-For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2 install. It retains the previous copy in `campus-apply-backup-v0.2.2` beside `skills`. For project installs replace `--user` with `--project PATH`. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
+For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2 or v0.3.0 install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
 
 Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-1. Verify `campus-apply-v0.3.0.zip` against `SHA256SUMS-v0.3.0.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.3.0.zip` source package instead.
+1. Verify `campus-apply-v0.3.1-alpha.zip` against `SHA256SUMS-v0.3.1-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.3.1-alpha.zip` source package instead.
 2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
 3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 
@@ -77,7 +77,7 @@ Ask for an offline browser startup check or use `doctor --check-browser msedge`.
 
 ## Platform support and evidence
 
-- **v0.3.0** validates the current receipt status, tenant, write operation, endpoint and payload. Pagination preserves checkpoints when completeness is uncertain.
+- **v0.3.1-alpha** validates the current receipt status, tenant, write operation, endpoint and payload. Pagination preserves checkpoints when completeness is uncertain.
 - The skill checks changes to known roles even when a new search would filter them out. Conflicting evidence tied to the same posting invalidates prior approval. Identifiers preserve punctuation and case. Possible legacy collisions require review.
 - Preferred majors can remain leads. OfferPai cards without stable links use page-specific caching. Identical titles on consecutive pages do not stop a bounded scan.
 - Counsellor and supervisor contacts stay separate. Education fields tied to a degree cannot take another degree’s school. GPA filtering handles full-width and spaced labels. Check free text and original attachments separately.

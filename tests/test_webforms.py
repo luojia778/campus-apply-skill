@@ -100,9 +100,12 @@ class FormsTest(unittest.TestCase):
         page.locator.return_value.count.return_value = 1
         page.locator.return_value.is_visible.return_value = True
         page.locator.return_value.inner_text.return_value = "已加载"
-        page.evaluate.return_value = True
         values = {".total": "1", ".city": JOB["city"], ".title": JOB["title"],
                   ".code": "DEMO", ".status": "已提交", ".reference": "ACK-155"}
+        # The DOM binding now returns the complete current row for the shared parser.
+        page.evaluate.side_effect = lambda script, arg: (
+            [values[k] for k in (".title", ".city", ".code", ".status", ".reference")]
+            if isinstance(arg, dict) else True)
         def read():
             with patch.object(webforms, "_open"), patch.object(webforms, "_identity"), \
                     patch.object(webforms, "_text", side_effect=lambda scope, key: values[key]):

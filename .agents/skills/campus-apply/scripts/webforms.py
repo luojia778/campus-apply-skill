@@ -287,7 +287,8 @@ def _text(scope, selector):
 _EXCLUDED = (".remark,.note,[data-note],[data-remark],.other-job,.related-jobs,.recommendations,"
              ".old-status,.previous-status,[data-current=false],[aria-current=false]")
 _TIMELINE = ".timeline,.history-steps,.status-history,.progress-history,[data-timeline]"
-_CURRENT = ".current-status,.current-step,[data-current-status],[aria-current=true],[aria-current=step]"
+_CURRENT = (".current-status,.current-step,[data-current-status],[data-current=true],"
+            "[aria-current=true],[aria-current=step]")
 
 
 def _job_code(scope, selector):
@@ -364,7 +365,7 @@ _RECORD_CELLS = r"""(row, {skip,timeline,current}) => {
         if (!value || !n.getClientRects().length || getComputedStyle(n).visibility !== 'visible'
             || n.closest(skip)) continue;
         const past = n.closest(timeline), active = n.closest(current);
-        if (past && (!active || !past.contains(active))) continue;
+        if (past && (!active || active === past || !past.contains(active))) continue;
         const status = active || n.closest('.status,.application-status,.delivery-status,[data-status]');
         const code = n.closest('[data-job-code],.job-code');
         const field = status || code;
@@ -381,37 +382,86 @@ _RECORD_CELLS = r"""(row, {skip,timeline,current}) => {
             fields.push(value);
         }
     }
-    return fields.filter(s => !/^(?:备注|说明|旧进度|历史状态|上次状态|原状态|note)\s*[:：]/i.test(s));
+    return fields;
 }"""
 
 
-def _bound_receipt(page, row, spec, status, code):
+_CODE_FIELD = re.compile(r"(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{1,80})",
+                         re.I | re.ASCII)
+_REF_FIELD = re.compile(r"(?:投递编号|回执编号|申请编号|申请单号|Application ID)\s*[:：]?\s*(.*)", re.I)
+_STATE_FIELD = re.compile(r"(?:(?:当前)?(?:投递|申请)?状态|当前节点|Current status)\s*[:：]\s*(.*)", re.I)
+_CONTEXT_FIELD = re.compile(
+    r"(?:备注|说明|旧进度|历史状态|上次状态|原状态|note)\s*[:：]\s*.+|"
+    r"(?:简历筛选|初筛|笔试|面试)(?:结果)?\s*[:：]\s*(?:通过|未通过|不通过|待安排|已完成)", re.I)
+
+
+def _current_submission(cells, identity=None, *, selected=None):
+    """Account for the entire visible record, not only recognizable negative words.
+
+    Adapters accept labelled fields or a compact title/city/code/state[/ref].
+    Generic selectors independently bind five nodes in the same current row.
+    Unknown extra columns, including unscoped timestamps, require review.
+    """
+    if not cells or len(cells) < 4:
+        return False
+    if identity is None:
+        # Compact rows without a labelled role must still carry a distinct code.
+        match = _CODE_FIELD.fullmatch(cells[2])
+        identity = (cells[0], cells[1], match[1] if match else cells[2])
+    title, city, code = identity
+    if not title or not city or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", code):
+        return False
+    fields = [v for v in cells if not _CONTEXT_FIELD.fullmatch(v)]
+    parts = []
+    states = []
+    for i, value in enumerate(fields):
+        state = _STATE_FIELD.fullmatch(value)
+        if state or value in _SUBMITTED:
+            if not state and not selected and (len(fields) not in (4, 5) or i != 3):
+                return False
+            states.append(state[1] if state else value)
+        elif value == title:
+            parts.append("title")
+        elif value == city:
+            parts.append("city")
+        elif value in (f"{title}({code})", f"{title}（{code}）"):
+            parts.extend(("title", "code"))
+        elif value == code or ((m := _CODE_FIELD.fullmatch(value)) and m[1] == code):
+            parts.append("code")
+        elif selected and value == selected["reference"]:
+            parts.append("ref")
+        elif not selected and _REF_FIELD.fullmatch(value):
+            parts.append("ref")
+        else:
+            return False
+    expected = ["title", "city", "code"]
+    if selected or "ref" in parts:
+        expected.append("ref")
+    return (len(states) == 1 and states[0] in _SUBMITTED
+            and (not selected or states[0] == selected["status"])
+            and sorted(parts) == sorted(expected))
+
+
+def _bound_receipt(page, row, spec, values):
     """A selector pointing into an old timeline cannot authorize a receipt."""
     nodes = {k: row.locator("css=" + spec[k]).element_handle()
              for k in ("job_code", "title", "city", "status", "reference")}
-    return page.evaluate(r"""({row, nodes, markers, status, code, submitted}) => {
-        const cells = (""" + _RECORD_CELLS + r""")(row, markers);
+    cells = page.evaluate(r"""({row, nodes, markers, values}) => {
         const fields = Object.values(nodes);
         if (fields.some(n => !n || !row.contains(n) || n.closest(markers.skip)
             || fields.some(m => m !== n && n.contains(m)))) return false;
         if (new Set(fields).size !== fields.length || nodes.job_code.closest('.reference,.receipt,[data-receipt]'))
             return false;
-        for (const n of fields) {
+        for (const [key, n] of Object.entries(nodes)) {
+            if (n.innerText.trim() !== values[key]) return false;
             const past = n.closest(markers.timeline);
-            if (past && (n !== nodes.status || !n.closest(markers.current))) return false;
+            const active = n.closest(markers.current);
+            if (past && (n !== nodes.status || !active || active === past || !past.contains(active))) return false;
         }
-        const states = [];
-        for (const value of cells) {
-            const id = value.match(/^(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job ID)\s*[:：]?\s*(.*)$/i);
-            if (id && id[1] !== code) return false;
-            if (/^(?:(?:当前)?(?:申请|投递)?状态|当前节点)\s*[:：]/.test(value)
-                || submitted.includes(value)
-                || /^(?:未|投递未|提交未|申请未|草稿|待提交|投递失败|提交失败|已?撤回|已?取消|not submitted|draft)/i.test(value))
-                states.push(value.replace(/^(?:(?:当前)?(?:申请|投递)?状态|当前节点)\s*[:：]\s*/, ''));
-        }
-        return states.length === 1 && states[0] === status;
-    }""", dict(row=row.element_handle(), nodes=nodes, markers=_MARKERS, status=status,
-               code=code, submitted=sorted(_SUBMITTED))) is True
+        return (""" + _RECORD_CELLS + r""")(row, markers);
+    }""", dict(row=row.element_handle(), nodes=nodes, markers=_MARKERS, values=values))
+    identity = values["title"], values["city"], values["job_code"]
+    return isinstance(cells, list) and _current_submission(cells, identity, selected=values)
 
 
 def valid_receipt(value, code=""):
@@ -464,11 +514,12 @@ def _records(page, job, form, plan, before):
         if same_role or same_code:
             _require(not before, "已有相似投递记录，请人工核对")
             status = _text(row, spec["status"])
-            _require(same_role and code == form["code"] and status in _SUBMITTED
-                     and _bound_receipt(page, row, spec, status, code),
+            _require(same_role and code == form["code"] and status in _SUBMITTED,
                      "投递记录信息不一致或状态待确认")
             receipt = _text(row, spec["reference"])
             _require(valid_receipt(receipt, code), "回执编号须人工核实")
+            values = dict(job_code=code, title=title, city=city, status=status, reference=receipt)
+            _require(_bound_receipt(page, row, spec, values), "投递记录信息不一致或状态待确认")
             matches.append(receipt)
     marker = _one(page, spec["loaded"])
     _require(marker.evaluate("n => !!n.closest('nav,header,[role=navigation]')") is not True,
@@ -548,7 +599,9 @@ def _announcement(page, job):
          n.getClientRects().length && getComputedStyle(n).visibility === 'visible')
       .filter(n => n.matches('.job-description,.job-requirements,.job-status,.position-description,' +
          '.position-status,[data-job-description],[data-job-status],[role=alert]') ||
-         (!n.childElementCount && /岗位|职位|投递|招聘|申请|报名|仅招|仅限|必须|任职要求/.test(n.innerText)))
+         ((!n.childElementCount || n.matches('p,li,h1,h2,h3,strong')) &&
+          (/岗位|职位|投递|招聘|申请|报名|仅招|仅限|须|任职要求|名额|已满|停止|暂停|关闭/.test(n.innerText) ||
+           /年龄|岁|党员|政治面貌|证照|证书|资格证|驾驶证|驾照|持证|执照|经验|年限|专业|学历要求|英语要求/.test(n.innerText))))
       .map(n => n.innerText).join('\n')""")
     _require(len(text) <= 50000, "岗位提示过长，请本人核实")
     flags = jobs.notice_checks(job, text)

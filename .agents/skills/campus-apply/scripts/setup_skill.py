@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import py_compile
+import stat
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,7 +14,7 @@ import tempfile
 import venv
 
 BASE = Path(__file__).resolve().parents[1]
-VERSION = "0.3.0"
+VERSION = "0.3.1-alpha"
 FILES = """
 LICENSE SKILL.md agents/openai.yaml
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
@@ -95,16 +97,71 @@ def _valid(path):
     return {name: hashlib.sha256((path/name).read_bytes()).hexdigest() for name in FILES}
 
 
+ORIGINALS = {
+    "d55020755b0a1ff7d7df4ba6cbf03e486705a39dea07b29b3eefdae5acdd5d3b": "0.2.2",
+    "f0cbe762cd67eaa20bd564d36b4b2d857c93141334845db6468b05bdd0f81cff": "0.3.0",
+}
+
+
+def _plain(path):
+    info = path.lstat()
+    return not (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024)
+
+
+def _generated(cache, scripts):
+    """Never import or unmarshal old bytecode. Regenerate using trusted source only."""
+    if not cache.is_dir():
+        return False
+    files = list(cache.iterdir())
+    candidates = {}
+    for name in FILES:
+        if name.endswith(".py"):
+            source = scripts / Path(name).name
+            for opt in (0, 1, 2):
+                filename = Path(importlib.util.cache_from_source(str(source), optimization=opt or "")).name
+                candidates[filename] = source, opt
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp)/"expected.pyc"
+        for item in files:
+            if (item.name not in candidates or not _plain(item) or not item.is_file()
+                    or item.stat().st_nlink != 1 or item.stat().st_size > 2_000_000):
+                return False
+            source, opt = candidates[item.name]
+            data = item.read_bytes()
+            modes = py_compile.PycInvalidationMode
+            mode = {0: modes.TIMESTAMP, 1: modes.UNCHECKED_HASH, 3: modes.CHECKED_HASH}.get(
+                int.from_bytes(data[4:8], "little"))
+            if mode is None:
+                return False
+            py_compile.compile(str(source), cfile=str(copy), doraise=True, optimize=opt,
+                               invalidation_mode=mode)
+            if data != copy.read_bytes():
+                return False
+    return bool(files)
+
+
 def _previous(path):
-    """Recognize the original v0.2.2 package, never replace local edits or extra files."""
-    original = "d55020755b0a1ff7d7df4ba6cbf03e486705a39dea07b29b3eefdae5acdd5d3b"
-    names = set(FILES)
-    allowed = names | {str(p.as_posix()) for name in names for p in Path(name).parents}
-    for item in path.rglob("*"):
-        if (item.is_symlink() or item.resolve() != item
-                or item.relative_to(path).as_posix() not in allowed):
-            return False
-    return hashlib.sha256(json.dumps(_valid(path), sort_keys=True).encode()).hexdigest() == original
+    """Only a known factory tree plus provably reproducible local caches."""
+    allowed = set(FILES) | {p.as_posix() for name in FILES for p in Path(name).parents}
+    cache = None
+    todo = [path]
+    while todo:
+        for item in todo.pop().iterdir():
+            if not _plain(item) or item.resolve() != item:
+                return None
+            name = item.relative_to(path).as_posix()
+            if name == "scripts/__pycache__":
+                cache = item
+            elif name not in allowed:
+                return None
+            elif item.is_dir():
+                todo.append(item)
+            elif not item.is_file() or item.stat().st_nlink != 1:
+                return None
+    version = ORIGINALS.get(hashlib.sha256(json.dumps(_valid(path), sort_keys=True).encode()).hexdigest())
+    if version and (not cache or _generated(cache, path/"scripts")):
+        return version
+    return None
 
 
 def install(folder, *, upgrade=False):
@@ -120,10 +177,11 @@ def install(folder, *, upgrade=False):
     if target.exists():
         if _valid(target) == expected:
             return {"skill": "campus-apply", "installed": False, "current": True}
-        if not upgrade or not _previous(target):
-            raise ValueError("保留现有安装。仅原版 v0.2.2 可用 --upgrade，其他版本或自定义内容请另选空项目")
+        version = _previous(target) if upgrade else None
+        if not version:
+            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
         # Keep old code outside the skill discovery tree, on the same volume.
-        backup = folder.parent/"campus-apply-backup-v0.2.2"
+        backup = folder.parent/f"campus-apply-backup-v{version}"
         if backup.exists() or backup.is_symlink():
             raise ValueError("已有旧版备份，停止升级")
     with tempfile.TemporaryDirectory(prefix=".install-", dir=folder) as tmp:
@@ -134,7 +192,7 @@ def install(folder, *, upgrade=False):
         if _valid(stage) != expected:
             raise ValueError("安装文件校验未通过")
         if backup:
-            if target.resolve() != target or not _previous(target) or backup.exists() or backup.is_symlink():
+            if target.resolve() != target or _previous(target) != version or backup.exists() or backup.is_symlink():
                 raise ValueError("升级时目标已改变，停止操作")
             target.rename(backup)
         try:
@@ -146,7 +204,7 @@ def install(folder, *, upgrade=False):
                 backup.rename(target)
             raise
     if backup:
-        return {"skill": "campus-apply", "installed": True, "upgraded_from": "0.2.2",
+        return {"skill": "campus-apply", "installed": True, "upgraded_from": version,
                 "files": len(FILES), "backup": backup.name}
     return {"skill": "campus-apply", "installed": True, "files": len(FILES)}
 
@@ -190,7 +248,7 @@ def main():
     group = p.add_mutually_exclusive_group()
     group.add_argument("--user", action="store_true", help="安装到当前用户的 Codex Skills 目录")
     group.add_argument("--project", type=Path, help="安装到指定项目的 .agents/skills")
-    p.add_argument("--upgrade", action="store_true", help="只升级未经改动的 v0.2.2，保留旧版代码")
+    p.add_argument("--upgrade", action="store_true", help="只升级未经改动的 v0.2.2 或 v0.3.0，保留旧版代码")
     p.add_argument("--prepare", action="store_true", help="为此用户安装可选依赖")
     p.add_argument("--wheels", type=Path, help="指定本人信任的离线 wheel 目录")
     p.add_argument("--browser", action="store_true", help="明确下载 Chromium")

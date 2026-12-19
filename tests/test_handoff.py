@@ -47,6 +47,18 @@ class Handoff(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.sourcing.review_details(self.db, 2, proof["evidence"], details, notice)
 
+    def test_search_cursor_distinct_from_summary_pagination(self):
+        source = {"pages": [self.jobs[:2], self.jobs[2:]]}
+        with self.db:
+            results = t.jobs.search(self.db, source)
+        state = self.cmd("brief", "--limit", "1")
+        self.assertEqual(state["next_offset"], 1)
+        self.assertEqual(state["searches"], [dict(source_id=results["source_id"], next_page=2,
+                                                   resume_required=False)])
+        with self.db:
+            t.jobs.search(self.db, source)
+        self.assertFalse(self.cmd("brief")["searches"])
+
     def test_pending_intent_precedes_new_work_without_disclosing_receipts(self):
         with self.db:
             t.jobs.ingest(self.db, self.jobs)

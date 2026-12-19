@@ -116,3 +116,4 @@ Thumbs.db
 !/.agents/skills/campus-apply/assets/form.json
 !/requirements.txt
 !/tests/test_receipts.py
+!/tests/test_receipts031.py

@@ -51,7 +51,7 @@ class Refresh(unittest.TestCase):
         self.assertIsNone(workflow.one(self.db, self.jid))
 
     def test_unreviewed_import_cannot_authorize_and_evidence_expires(self):
-        key = self.fake_grant()
+        key = self.fake_grant(reviewed=False)
         workflow.revoke(self.db)
         with self.assertRaisesRegex(ValueError, "official"):
             campus.dispatch(campus.parser().parse_args(["authorize", str(self.jid), key]), self.root, self.db)

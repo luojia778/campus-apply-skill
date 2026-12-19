@@ -7,7 +7,7 @@ import re
 
 import webforms as web
 import resume
-from webforms import _require
+from webforms import _current_submission, _require
 
 
 # Keep each widget family narrow. An unfamiliar component should stop discovery.
@@ -439,29 +439,6 @@ def validate(job, form, preview, mode, *, read_only=False):
         web._validate_write(job, form, preview, mode)
 
 
-def _current_submission(cells):
-    """Require one current state, or a single unambiguous compact record.
-
-    DOM history/notes have already been separated from the current fields.
-    Unknown layouts cannot turn a past progress milestone into success.
-    """
-    states = []
-    marked = False
-    for value in cells:
-        match = re.fullmatch(r"(?:(?:当前)?(?:投递|申请)?状态|当前节点|Current status)\s*[:：]\s*(.*)",
-                             value, re.I)
-        if match:
-            marked = True
-            states.append(match[1])
-        elif value in web._SUBMITTED or re.match(
-                r"^(?:未|投递未|提交未|申请未|草稿|待提交|投递失败|提交失败|已?撤回|已?取消|已关闭|"
-                r"已撤销|not submitted|draft|withdrawn|failed|cancelled)", value, re.I):
-            states.append(value)
-    if len(states) != 1 or states[0] not in web._SUBMITTED:
-        return False
-    return marked or (len(cells) in (4, 5) and cells[3] == states[0])
-
-
 def _records(page, job, form, preview, before):
     url = form["history"]["url"]
     _go(page, url)
@@ -483,14 +460,12 @@ def _records(page, job, form, preview, before):
         cells = [value.strip() for value in row.evaluate(web._RECORD_CELLS, web._MARKERS)]
         parts = set(cells)
         code = form["code"]
-        codes = {m[1] for v in cells if (m := re.fullmatch(
-            r"(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job ID)\s*[:：]?\s*([A-Za-z0-9_-]{1,80})",
-            v, re.I | re.ASCII))}
+        codes = {m[1] for v in cells if (m := web._CODE_FIELD.fullmatch(v))}
         codes.update(m[1] for v in cells if (m := re.fullmatch(
             re.escape(job["title"]) + r"\s*[(（]([A-Za-z0-9_-]{1,80})[)）]", v)))
         # Also support the compact, ordered title / city / code / state / reference layout.
-        if (len(cells) == 5 and cells[:2] == [job["title"], job["city"]]
-                and _current_submission(cells) and re.fullmatch("[A-Za-z0-9_-]{1,80}", cells[2])):
+        if (len(cells) >= 4 and cells[:2] == [job["title"], job["city"]]
+                and re.fullmatch("[A-Za-z0-9_-]{1,80}", cells[2])):
             codes.add(cells[2])
         has_code = code in codes
         role = (job["title"] in parts or f"{job['title']}({code})" in parts
@@ -498,10 +473,10 @@ def _records(page, job, form, preview, before):
         city = job["city"] in parts
         if has_code or role and city:
             _require(not before, "官网存在相似记录，禁止重复投递")
-            _require(codes == {code} and role and city and _current_submission(cells),
+            _require(codes == {code} and role and city
+                     and _current_submission(cells, (job["title"], job["city"], code)),
                      "官网回执信息不一致或当前状态待确认")
-            refs = [m[1] for v in cells if (m := re.fullmatch(
-                r"(?:投递编号|回执编号|申请编号|申请单号|Application ID)\s*[:：]?\s*(.*)", v, re.I))]
+            refs = [m[1] for v in cells if (m := web._REF_FIELD.fullmatch(v))]
             _require(len(refs) == 1 and web.valid_receipt(refs[0], code), "缺少唯一的回执编号")
             matches.append(refs[0])
         if before:
@@ -517,7 +492,7 @@ def _records(page, job, form, preview, before):
                          for r in preview.get("local_choices", [])
                          if r["code"] and r.get("raw_code", r["code"]) in (parts | codes)
                          and r["title"] in parts and r["city"] in parts]
-                _require(len(known) == 1 and _current_submission(cells)
+                _require(len(known) == 1 and _current_submission(cells, (known[0][1], known[0][2], known[0][0]))
                          and all(not v or v == k for v, k in zip(values, known[0])),
                          "无法核实官网岗位明细")
                 values = known[0]

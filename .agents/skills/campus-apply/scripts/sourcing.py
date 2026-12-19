@@ -2,6 +2,7 @@
 import ipaddress
 import re
 import socket
+import unicodedata
 from urllib.parse import parse_qsl, urlsplit
 
 import jobs
@@ -179,64 +180,152 @@ async def _read_page(url, channel):
             await browser.close()
 
 
+def _name(value):
+    # Preserve punctuation, seniority and word boundaries. A search/de-dup
+    # key that discards punctuation is not evidence for an identity.
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+_LEGAL = ("股份有限公司", "有限责任公司", "有限公司")
+
+
+def _variants(field, value):
+    name = _name(value)
+    result = {name}
+    if field == "company":
+        suffix = next((s for s in _LEGAL if name.endswith(s)), None)
+        if suffix:
+            if len(name[:-len(suffix)]) >= 2:
+                result.add(name[:-len(suffix)])
+        elif len(name) >= 2:
+            result.update(name + s for s in _LEGAL)
+    elif field == "city":
+        city = name.removesuffix("市")
+        if city:
+            result.update({city, city + "市"})
+    return result
+
+
 def _anchors(job, facts):
     fields = ("company", "title", "city", "job_code")
     _check(isinstance(facts, dict) and not facts.keys() - set(fields) and
            all(isinstance(x, str) and 0 < len(x.strip()) <= 200 for x in facts.values()),
            "核对字段限企业、名称、城市与岗位编号")
-    original = jobs._keys(job)
-    proposed = jobs._keys({**job, **facts})
-    for i, old in enumerate(original):
-        if old and old != proposed[i]:
-            # An employer may list several cities. Do not bind an unrelated one.
-            cities = re.split(r"[\s、/,，；;|]+", job["city"])
-            _check(i == 2 and proposed[i] in [jobs._norm(x).removesuffix("市") for x in cities],
-                   "核对信息和已有线索不符，请先人工检查")
-    return dict(zip(fields, proposed))
+    proposed = {k: facts.get(k, job.get(k, "")).strip() for k in fields}
+    for field, new in proposed.items():
+        old = job.get(field, "").strip()
+        if not old or old == new:
+            continue
+        options = [old]
+        if field == "city":
+            options = re.split(r"[、/／,，；;|]+", old)
+        if field == "company" and _name(old).endswith(_LEGAL):
+            # Do not erase the legal form to introduce a different one via
+            # an ambiguous short name. The display can still be abbreviated.
+            _check(_name(new) == _name(old), "已知企业全称不能替换为简称或其他主体")
+        _check(field != "job_code" and any(_name(new) in _variants(field, x) for x in options),
+               "核对信息和已有线索不符，请先人工检查")
+    return proposed
+
+
+def _same_employer(job, url):
+    if jobs._link_key(job["url"]) == jobs._link_key(url):
+        return True
+    if job.get("employer_reviewed"):
+        return False
+    old, new = jobs._url(job["url"]).hostname, employer_url(url).hostname
+    # Aggregator results need an initial employer detail link. A bare
+    # corporate lead may also resolve to its own recruitment subdomain.
+    return bool(jobs._platform(old) or new in {p + "." + old for p in ("careers", "jobs", "hr", "campus")})
 
 
 _JOB_LABEL = re.compile(r"(?:当前|本次)?(?:(?:职位|岗位)(?:编号|编码|代码|ID)|Job\s+ID)"
                         r"(?:[ \t]*[:：][ \t]*|[ \t]+)([A-Za-z0-9_-]{1,80})(?=$|[\s，,。；;、|])", re.I | re.ASCII)
 
 
-def _notice_identity(text, fields):
-    """Return the current job codes and the complete body to bind to a review.
+_LABELS = {
+    "company": r"(?:招聘单位|用人单位|企业|公司|雇主|单位)(?:名称|全称)?",
+    "title": r"(?:职位|岗位)(?:名称|名)?",
+    "city": r"(?:工作地点|工作城市|城市|地点)",
+}
+_SEPARATOR = r"[\s，,。；;、|]"
 
-    Accept a labelled field, or a strict title/company/city/code header in a
-    plain-text export. Never search the prose for an isolated matching code.
-    """
+
+def _header(text, fields):
+    """Consume one contiguous, exact single-role header; never mine prose."""
+    patterns = {}
+    for field, label in _LABELS.items():
+        if fields[field]:
+            variants = sorted(_variants(field, fields[field]), key=len, reverse=True)
+            names = "|".join(re.escape(x).replace(r"\ ", r"[ \t]+") for x in variants)
+            # A displayed alias is supplementary only. It may accompany
+            # the exact bound title but cannot stand in for it by itself.
+            alias = r"(?:\((?:别名|又称):[^()\n:]{1,60}\))?" if field == "title" else ""
+            patterns[field] = re.compile(
+                rf"(?:(?:{label})[ \t]*:[ \t]*)?(?:{names}){alias}(?=$|{_SEPARATOR})")
+    remaining = unicodedata.normalize("NFKC", text).casefold()
+    seen = set()
+    for _ in range(4):
+        match = _JOB_LABEL.match(remaining)
+        if match and "job_code" not in seen:
+            seen.add("job_code")
+        else:
+            choices = [(k, p.match(remaining)) for k, p in patterns.items() if k not in seen]
+            choices = [(k, m) for k, m in choices if m]
+            if len(choices) != 1:
+                break
+            field, match = choices[0]
+            seen.add(field)
+        remaining = re.sub("^" + _SEPARATOR + "+", "", remaining[match.end():])
+    # A second labelled identity or explicit negation is not a single
+    # unambiguous header. Never combine the employer of one role with another.
+    for field, label in _LABELS.items():
+        if re.search(rf"(?:^|{_SEPARATOR})(?:{label})[ \t]*:", remaining):
+            seen.discard(field)
+        if fields[field] and re.search(r"(?:并非|不是|不属于)\s*" + re.escape(_name(fields[field])), remaining):
+            seen.discard(field)
+    return seen
+
+
+def _notice_identity(text, fields):
+    """Bind a labelled header or the exact compact plain-text export."""
     text = text.replace("\r\n", "\n").strip()
     names = [fields[k].strip() for k in ("title", "company", "city")]
     header = r"\s+".join(map(re.escape, names))
     compact = (re.match(header + r"\s+(?!(?i:Job\s+ID))([A-Za-z0-9_-]{1,80})\s+(.+)$", text, re.S)
                if all(names) else None)
+    seen = _header(text, fields)
     codes = set()
     if compact:
         codes.add(compact[1])
-    # A field may follow the company/title/location on the same line. Anything
-    # else preceding the label (notes, referral to another role) is ambiguous.
+        seen.add("job_code")
     for part in re.split(r"[\n，,。；;、|]", text):
         for match in _JOB_LABEL.finditer(part):
             prefix = part[:match.start()].strip()
-            for name in sorted(names, key=len, reverse=True):
-                prefix = prefix.replace(name, "", 1)
-            if not prefix.strip():
+            if not re.search(r"备注|说明|其他|另一个|原岗位|推荐|历史|回执|关联", prefix):
                 codes.add(match[1])
-            elif not re.search(r"备注|说明|其他|另一个|原岗位|推荐|历史|回执|关联", prefix):
-                codes.add(None)  # An unclassified ID cannot corroborate another one.
+    if codes and "job_code" not in seen:
+        codes.add(None)
     # The only field sequence omitted from the digest is an exact match
     # against the *bound* identity. An altered header never hashes as the JD.
     same_header = compact and compact[1] == fields.get("job_code", "").strip()
-    return codes, compact[2].strip() if same_header else text
+    return codes, compact[2].strip() if same_header else text, seen
 
 
 def _proof(source, binding, url, body):
-    return store.digest(["notice-v2", source, binding, url, store.digest(body)])
+    return store.digest(["notice-v3", source, binding, url, store.digest(body)])
+
+
+def record_hash(jid, job, evidence, checked, source):
+    """Tie a completed review to this exact stored job, including its scope."""
+    fields = {k: v for k, v in job.items() if k not in {"id", "notice_review"}}
+    return store.digest([int(jid), fields, evidence, checked, source])
 
 
 def inspect_text(db, jid, url, text, source, facts=None):
     """Report matching signals only. Hard requirements still need explicit review."""
     host = employer_url(url).hostname
+    _check(source in ("public_get", "user_text"), "请核实公告来源")
     job = jobs.get(db, jid)
     with db:
         db.execute("DELETE FROM observations WHERE job_id=?", (jid,))
@@ -247,17 +336,16 @@ def inspect_text(db, jid, url, text, source, facts=None):
     # Store only a content digest and matching results. Never persist or echo page HTML.
     anchors = _anchors(job, {} if facts is None else facts)
     words = jobs._norm(text)
-    matched = {field: bool(value) and value in words for field, value in anchors.items()}
-    fields = {**job, **(facts or {})}
     code = anchors["job_code"]
-    codes, body = _notice_identity(text, fields)
+    codes, body, seen = _notice_identity(text, anchors)
+    matched = {field: field in seen for field in _LABELS}
     matched["job_code"] = bool(code) and codes == {code}
-    complete = (all(matched[k] for k in ("company", "title", "city")) and
+    complete = (_same_employer(job, url) and all(matched[k] for k in _LABELS) and
                 ((not code and not codes) or matched["job_code"]) and
                 len(words) >= 30 and len(words) > sum(map(len, anchors.values())) + 10)
     same_link = jobs._link_key(job["url"]) == jobs._link_key(url)
     changed = (same_link and job.get("jd") and
-               _notice_identity(job["jd"], fields)[1] != body)
+               _notice_identity(job["jd"], anchors)[1] != body)
     if (complete and closed) or (same_link and (changed or closed or (code and not matched["job_code"]))):
         # An observation may invalidate old authority, but must never silently
         # replace reviewed facts or retain a page containing private content.
@@ -286,7 +374,7 @@ def inspect_text(db, jid, url, text, source, facts=None):
     return {"job_id": jid, "host": host, "source": source, "signals": matched,
             "excerpts_for_review": clues[:12], "evidence": proof, "characters": len(text),
             "next": ("对照完整公告核实主体、岗位、城市、编号与全部硬性要求。摘要不能证明满足条件。"
-                     if complete else "核对完整公告及 --facts-stdin 标识，职位编号须独立展示并精确匹配。")}
+                     if complete else "请核实官网链接与单岗抬头，按原文逐项核对公司、职位、城市和编号。别名和职级差异须人工确认。")}
 
 
 def examine(db, jid, url, *, online=False, path=None, channel="chromium", facts=None, review=None,
@@ -340,10 +428,13 @@ def resolve(db, jid, proof, details):
         before = jobs.get(db, jid)
         row = db.execute("SELECT * FROM observations WHERE job_id=?", (jid,)).fetchone()
         facts = {k: details[k] for k in ("company", "title", "city", "job_code") if k in details}
-        binding = store.digest([before, _anchors(before, facts)])
+        anchors = _anchors(before, facts)
+        binding = store.digest([before, anchors])
         _check(proof and row and row["evidence"] == proof and row["job_hash"] == binding
                and 0 <= store.stamp() - row["checked"] < 86400, "依据已变化或超过一天，请重新核对公告")
-        _, body = _notice_identity(details["jd"], {**before, **facts})
+        _check(_same_employer(before, row["url"]) and not jobs.notice_closed(details["jd"]),
+               "官网链接变化或公告显示职位可能已经关闭，请重新核对")
+        _, body, _ = _notice_identity(details["jd"], anchors)
         _check(proof == _proof(row["source"], binding, row["url"], body),
                "JD 必须保留本次核对的完整公告正文，不能用摘要替换")
         _check(not db.execute("SELECT 1 FROM applications WHERE job_id=?", (jid,)).fetchone(),
@@ -368,7 +459,9 @@ def resolve(db, jid, proof, details):
                and all(after[k] == details[k].strip() for k in ("company", "title", "city", "jd")),
                "官网记录未能与原线索唯一匹配")
         after.pop("id")
-        after["notice_review"] = {k: row[k] for k in ("evidence", "checked", "source")}
+        review = {k: row[k] for k in ("evidence", "checked", "source")}
+        review["record_hash"] = record_hash(jid, after, **review)
+        after["notice_review"] = review
         db.execute("UPDATE jobs SET body=? WHERE id=?", (store.pack(after), jid))
         db.execute("DELETE FROM observations WHERE job_id=?", (jid,))
         store.event(db, jid, "employer_reviewed")

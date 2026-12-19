@@ -264,9 +264,12 @@ class SyntheticPortals(unittest.TestCase):
         self.addCleanup(db.close)
         ledger.confirm(db, dict(PROFILE, name="虚构测试", email="person@example.org", phone="00000",
                                education=[], projects=[], internships=[], awards=[], certificates=[]))
+        details = dict(JOB, jd="虚构岗位描述，协助完成研发工作与日常测试，专业不限。", requirements={}, open=True)
         with db:
-            jid, = jobs.ingest(db, [dict(JOB, jd="虚构岗位描述", requirements={}, open=True)],
-                               reviewed=True)["ids"]
+            jid, = jobs.ingest(db, [details])["ids"]
+        text = " ".join(details[k] for k in ("title", "company", "city", "job_code", "jd"))
+        proof = sourcing.inspect_text(db, jid, details.pop("url"), text, "user_text")
+        sourcing.resolve(db, jid, proof["evidence"], details)
         preview = workflow.inspect_site(db, root, jid, attachment=self.pdf)
         ui = Mock()
         ui.approve.return_value = ui.confirm.return_value = True

@@ -74,6 +74,17 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             result = subprocess.run([sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c", code,
                                      str(target/"scripts/campus.py"), "demo"],
                                     cwd=base, check=True, capture_output=True)
+            direct = subprocess.run([sys.executable, "-I", "-B", "-S", "-X", "utf8",
+                                     str(target/"scripts/campus.py"), "demo"], cwd=base,
+                                    check=True, capture_output=True)
+            def stable(output):
+                summary = json.loads(output)["summary"]
+                worker = summary["worker"]
+                for field in ("pid", "pulse"):
+                    self.assertGreater(worker.pop(field), 0)
+                self.assertEqual(worker["state"], "stopped")
+                return summary
+            self.assertEqual(stable(direct.stdout), stable(result.stdout))
             report = json.loads(result.stdout)
             self.assertEqual(report["summary"]["queue"], {"simulated": 1, "rejected": 1, "review": 1})
             self.assertEqual(report["summary"]["active_grants"], 0)

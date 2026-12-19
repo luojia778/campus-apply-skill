@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import jobs
 import ledger
 import workflow
+import sourcing
 import test_webforms
 
 
@@ -82,6 +83,11 @@ class Announcements(unittest.TestCase):
                 item = dict(self.job, url=test_webforms.HOST+"/demo", job_code=form["code"])
                 with db:
                     jid, = jobs.ingest(db, [item], reviewed=True)["ids"]
+                text = " ".join(item[k] for k in ("title", "company", "city", "job_code", "jd"))
+                text += "，负责日常客户服务工作。"
+                item["jd"] += "，负责日常客户服务工作。"
+                proof = sourcing.inspect_text(db, jid, item["url"], text, "user_text")
+                sourcing.resolve(db, jid, proof["evidence"], {k: v for k, v in item.items() if k != "url"})
                 key = workflow.preview(db, jid, form)["preview"]
                 with patch.object(workflow, "urlsplit") as url, patch.object(workflow.webforms, "live") as live:
                     url.return_value.hostname = "fixture.local"

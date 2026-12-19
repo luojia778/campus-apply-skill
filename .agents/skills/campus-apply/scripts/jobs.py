@@ -447,7 +447,7 @@ def _condition(profile, field, target):
 
 def _clauses(text):
     text = unicodedata.normalize("NFKC", text).casefold()
-    for part in re.split(r"[。;!?,\r\n|]|但是?|而且|然而|不过|且(?=[须需])", text):
+    for part in re.split(r"[。;!?,\r\n|]|但是?|而且|然而|不过|(?:并且?|且|同时|、)(?=必[须需]|[须需限])", text):
         if part.strip():
             yield re.sub(r"\s+", "", part)
 
@@ -456,7 +456,7 @@ def _optional(before, after):
     # Limit the scope of both negation and preference to the named condition.
     return bool(re.search(r"(?:无需|不必|不要求|不限|不强制|不做要求|优先(?:考虑|招聘)?|加分项)"
                           r"[:(]*(?:取得|具备|通过|达到|提供|应聘者|学历|英语|考过|持有){0,3}$", before)
-                or re.match(r"[):]*(?:成绩|证书|学历|学位|毕业生?|者|通过者?|及以上|生){0,3}"
+                or re.match(r"[):]*(?:成绩|证书|学历|学位|毕业生?|者|持有者|通过者?|及以上|生){0,3}"
                             r"(?:优先|优选|更佳|加分|可选|非必需|非必须|不强制|不作要求|不限|不是硬性)", after))
 
 
@@ -478,17 +478,110 @@ def _years(value):
     return years
 
 
+_CLOSED = re.compile(
+    r"(?:岗位|职位|招聘|申请|投递|报名|网申)(?:通道|入口|渠道|链接|系统|窗口)?(?:状态)?[:为]?"
+    r"(?:现)?(?:已(?:经)?|暂时|暂)?(?:下线|关闭|结束|暂停|过期|招满|停止|失效|取消|满员|截止(?!时间|日期|日|至|为|:|\d))|"
+    r"(?:名额|人数|编制|岗位|职位)(?:现)?(?:已经?|均已|均|全部)?(?:满(?!足)额?|招满|用完|用尽)|"
+    r"(?:暂停|停止|中止|终止|不再|暂不)(?:接受|接收|受理|开放)?(?:新[的]?)?(?:简历|招聘|投递|报名|申请|网申)|"
+    r"(?:关闭|暂停|停止)(?:该|本)?(?:岗位|职位)?的?(?:投递|报名|申请|网申)通道|"
+    r"^(?:当前状态[:为]?)?(?:已(?:经)?|暂时)?(?:下线|关闭|截止|结束|暂停|招满|停止申请)$|"
+    r"^(?:applications?|position)(?:is|are)?(?:closed|nolongeracceptingapplications)$")
+
+
 def _closed_clause(clause):
-    return bool(re.search(
-        r"(?:岗位|职位|招聘|申请|投递|报名)(?:通道|入口)?(?:状态)?[:为]?(?:现)?已(?:经)?"
-        r"(?:下线|关闭|截止|结束|暂停|过期|招满)|(?:暂停|停止)(?:招聘|投递|报名)|"
-        r"(?:不再|暂不)(?:接受|开放)(?:简历|投递|申请|报名)|"
-        r"^(?:当前状态[:为]?)?已(?:下线|关闭|截止|结束|招满)$|"
-        r"^(?:applications?|position)(?:is|are)?closed$", clause))
+    """Ambiguous multiple current vacancies require review. Scope exceptions locally."""
+    for match in _CLOSED.finditer(clause):
+        before = clause[max(0, match.start()-32):match.start()]
+        after = clause[match.end():match.end()+20]
+        if re.search(r"(?:并非|并未|尚未|没有|不会|无需|不是|未曾|未|不)(?:宣告|宣布|表示|已)?$", before):
+            continue
+        if re.search(r"(?:历史(?:记录|公告)?|往年|去年|上年度|上(?:一)?(?:批次?|期|轮|届)|"
+                     r"(?:其他|其它|别的)(?:岗位|职位)?)(?:的|:|招聘|公告|校园|春季|秋季|已|为){0,4}$", before):
+            continue
+        if re.match(r"(?:提醒|通知模板|后再|后将|后请|后无法|后不再|前请|的工单)", after):
+            continue
+        return True
+    return False
 
 
 def notice_closed(text):
     return any(_closed_clause(clause) for clause in _clauses(text))
+
+
+def _major_gap(clause, majors):
+    """A substring of a discipline name is not an independently verified restriction."""
+    if "专业" not in clause:
+        return False
+    if re.fullmatch(r"(?:所学)?专业(?:要求)?[:为]?(?:无|不限|不限制|无要求)|不限专业", clause):
+        return False
+    match = re.search(r"(?:所学)?专业(?:(?:要求|必须|须|需|仅限|限)(?:是|为|:|限于|属于)*|"
+                      r"(?:是|为|:|限于|属于)+)(.+)$", clause)
+    if match:
+        raw = match[1]
+    else:
+        match = re.search(r"(?:^|任职要求|任职资格|仅招|仅限|限于|(?<!不)限|要求|须为|面向|届)"
+                          r"[:为]?([^:()]{1,90}?)专业", clause)
+        if not match:
+            return False
+        raw = match[1]
+        if re.match(r"(?:服务|辅导|调研|统计(?!学)|对接|协助|负责|指导|培训|招聘服务对象)", raw):
+            return False
+        if _optional(clause[:match.start()], clause[match.end():]):
+            return False
+        raw = re.sub(r"^.*(?:届|要求|资格|仅限|只限|限于|须为|面向|限)[:为]?", "", raw)
+    if re.fullmatch(r"(?:不限|无要求|无)|.{1,90}(?:优先|优选|更佳|加分|可选)", raw):
+        return False
+    listed = {_norm(m.removesuffix("专业")) for m in re.split(r"[、/或]", raw)}
+    return not majors or listed != majors
+
+
+_UNSUPPORTED = {
+    "政治面貌": r"(?:中共(?:预备)?党员|党员|共青团员|政治面貌)",
+    "年龄": r"(?:年龄(?:要求)?|(?:\d{1,3}|[一二三四五六七八九十]{1,4})周?岁|(?:19|20)\d\d年(?:以后|之前|后|前)出生)",
+    "证照": r"(?:驾驶证|驾照|资格证书?|执照|职业证书|(?:持有|取得|持有有效|持)[^:]{1,15}证书?)",
+    "工作或实习经历": r"(?:(?:\d{1,2}(?:\.\d{1,2})?|[半一二两三四五六七八九十]{1,3})(?:年|个?月)"
+                       r"[^:]{0,15}(?:经验|工作|实习|从业|经历)|(?:工作|实习|从业)(?:经验|经历|年限))",
+    "其他硬性要求": r"(?<!非)全日制|学生干部|户籍|生源地|国籍",
+}
+
+
+def _unsupported(clause):
+    """Detect remaining mandatory signals without collecting sensitive profile data."""
+    marked = False
+    for label, pattern in _UNSUPPORTED.items():
+        for before, term, after in _contexts(pattern, clause):
+            if label == "证照" and re.fullmatch(
+                    r"(?:取得|持有)(?:(?:大学)?英语[四六46]级|cet[-‐‑]?[46])证书", term):
+                # Accounted for by the structured English requirement below.
+                continue
+            if re.search(r"(?:服务|协助|辅导|调研|统计|对接|指导|培训|服务对象[:为]?|无|无需|不要求)"
+                         r"(?:有|具备|相关|任何|取得|通过|为)?$", before):
+                continue
+            if (before.endswith("为") and re.match(r".{0,12}提供(?:招聘|就业|培训|咨询)?服务", after)
+                    or before.endswith("非") and re.match(r"(?:也可|亦可|也能|可申请)", after)):
+                continue
+            if re.match(r"(?:[:为]?(?:无要求|不限制|无硬性要求)|(?:\d{1,3}周?岁)?"
+                        r"(?:以下|以上|以内|及以下|及以上)?者?优先)", after):
+                continue
+            yield label
+            marked = True
+            break
+    if marked:
+        return
+    # A mandatory predicate not understood by one of the structured parsers
+    # must not become consent merely because the minimum degree happened to match.
+    for marker in re.finditer(r"(?<![无不非])(?:必须|须|需(?:要)?|务必|仅限|只限|限于|必备|"
+                              r"要求(?=具备|取得|持有|通过|熟练|掌握|有|能够|不少于|达到))", clause):
+        value = clause[marker.end():marker.end()+100]
+        if re.fullmatch(r"[:为是]*(?:具备|持有|通过|达到|取得|考过|学历|学位|不低于|至少){0,3}"
+                        r"(?:本科|硕士(?:研究生)?|博士(?:研究生)?|学士|研究生|大专|专科|高中|中专|"
+                        r"(?:大学)?英语[四六46]级|cet[-‐‑]?[46]|20\d\d届)"
+                        r"(?:及以上|以上|学历|学位|证书|毕业生?|学生|通过|优先){0,3}", value):
+            continue
+        if value.endswith("专业") or clause.endswith("专业", 0, marker.start()):
+            continue
+        yield "其他硬性要求"
+        return
 
 
 def notice_checks(job, text):
@@ -522,7 +615,8 @@ def notice_checks(job, text):
                 continue
             exclusive = re.search(r"(?:仅|只)(?:限|招[聘收]?|接受|面向)[:为]*$", before)
             if (not before and not after or
-                    exclusive or re.search(r"(?:要求|学历|学位|必须|须为|最低|至少|不低于|全日制|面向|招聘对象)[:为是]*$", before)
+                    exclusive or re.search(r"(?:要求|学历|学位|必须|须|需|需要|具备|取得|持有|达到|"
+                                           r"最低|至少|不低于|全日制|面向|招聘对象)[:为是]*$", before)
                     or re.match(r"(?:及?以上|或以上|起|学历|学位|毕业生?|及以下|及更高)", after)):
                 if (_degree(level) is None or _degree(level) != minimum
                         or re.match(r"及以下", after)
@@ -542,13 +636,9 @@ def notice_checks(job, text):
             if not re.search(r"(?:服务|辅导|调研|统计|对接)$", before):
                 if not years or years != _years(period) or re.match(r"及[以之][前后]", after):
                     flags.add("毕业届别")
-        if re.search(r"(?:仅招|仅限|要求|须为|限于|届)[\w、/]{1,40}专业|专业要求[:为]|^专业:", clause):
-            if (not re.search(r"专业不限|不限专业|专业优先|专业要求:?(?:无|不限)|相关专业优先", clause)
-                    and (not majors or not all(m in _norm(clause) for m in majors))):
-                flags.add("专业")
-        if re.search(r"(?<!非)全日制|(?:必须|须|要求|需)(?:持有|取得|具备).{0,16}"
-                     r"(?:资格证|执照|年经验|年工作经验|年实习经验)", clause) and "优先" not in clause:
-            flags.add("其他硬性要求")
+        if _major_gap(clause, majors):
+            flags.add("专业")
+        flags.update(_unsupported(clause))
     return ["核对公告中未录全或不一致的条件 " + flag for flag in sorted(flags)]
 
 
@@ -752,7 +842,7 @@ def _read(url):
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError("仅允许公开网络源")
-    request = Request(url, headers={"User-Agent": "CampusApply/0.3.0 (public job search)"})
+    request = Request(url, headers={"User-Agent": "CampusApply/0.3.1-alpha (public job search)"})
     with build_opener(_DirectOnly()).open(request, timeout=12) as response:
         payload = response.read(2_000_001)
         if len(payload) > 2_000_000:
@@ -827,7 +917,16 @@ def _page(source, n):
         raise ValueError("检查 items_path，必须定位到数组")
     fields = source.get("fields")
     if fields:
-        rows = [{key: _path(item, path) for key, path in fields.items()} for item in rows]
+        if not isinstance(fields, dict) or not all(isinstance(p, str) for p in fields.values()):
+            raise ValueError("字段映射须为路径字典")
+        mapped = []
+        for item in rows:
+            try:
+                mapped.append({key: _path(item, path) for key, path in fields.items()})
+            except (TypeError, KeyError, IndexError):
+                # Keep its position for the coverage report without losing valid neighbours.
+                mapped.append(None)
+        rows = mapped
     return _Batch(rows, more=_more(source, raw, n) if "url" in source else None)
 
 
@@ -858,7 +957,17 @@ def search(db, source, pages=1, *, checkpoint=None):
                                 if k not in {"reset", "resume_stalled"}}).encode()).hexdigest()
     saved = db.execute("SELECT page,last_digest FROM search_cursors WHERE source=?", (key,)).fetchone()
     n, prev = saved if saved and not source.get("reset") else (1, None)
-    stats = dict(_stats(), pages=0, filtered=0, next_page=n, exhausted=False, complete=False)
+    # Row counts on the response are per call. The nested coverage spans the
+    # entire numbered scan, including pages committed by an earlier process.
+    coverage = dict(rows=0, valid=0, invalid=0, filtered=0, issues=[])
+    if prev and prev.startswith("{"):
+        cursor = json.loads(prev)
+        coverage, prev = cursor["coverage"], cursor["recent"]
+    elif n != 1:
+        # A pre-upgrade cursor has no record of prior parse failures.
+        coverage["prior_unknown"] = True
+    stats = dict(_stats(), pages=0, filtered=0, next_page=n, source_id=key[:12], exhausted=False,
+                 pagination_end=False, complete=False, coverage=coverage)
     delay = source.get("interval_seconds", 1)
     if type(delay) is not int or not 1 <= delay <= 3600:
         raise ValueError("请求间隔须为 1 至 3600 秒")
@@ -880,9 +989,15 @@ def search(db, source, pages=1, *, checkpoint=None):
                 RecursionError) as exc:
             stats["error"] = type(exc).__name__
             break
-        for item in batch:
+        for row_number, item in enumerate(batch, 1):
+            coverage["rows"] += 1
+            reason = "检查字段映射和记录类型"
             try:
+                if not isinstance(item, dict):
+                    raise ValueError("岗位须为对象")
+                reason = "检查岗位文本字段、日期与公开 HTTPS 链接"
                 job = _clean({**item, "platform": source.get("platform", item.get("platform", ""))})
+                reason = "检查筛选字段与岗位身份冲突"
                 selected = _matches(job, filters)
                 if "url" in source:
                     # A network feed is never the person who reviewed employer facts.
@@ -895,11 +1010,18 @@ def search(db, source, pages=1, *, checkpoint=None):
                 if not selected:
                     observe(db, job)
                     stats["filtered"] += 1
+                    coverage["filtered"] += 1
+                    coverage["valid"] += 1
                     continue
                 kind, jid = _store(db, job)
             except (ValueError, TypeError, AttributeError):
                 stats["invalid"] += 1
+                coverage["invalid"] += 1
+                # Never log row contents or exception text from external data.
+                if len(coverage["issues"]) < 10:
+                    coverage["issues"].append(dict(page=n, row=row_number, reason=reason))
                 continue
+            coverage["valid"] += 1
             stats[kind] += 1
             seen[jid] = None
         stats["pages"] += 1
@@ -927,11 +1049,14 @@ def search(db, source, pages=1, *, checkpoint=None):
             stats["warning"] = "静态链接重复，本轮探测已用完，需从下一页续查"
         elif not end and repeated:
             stats["warning"] = "分页有重复，仍在有界续查"
-        db.execute("INSERT OR REPLACE INTO search_cursors VALUES(?,?,?)", (key, n, prev))
+        coverage["parse_ratio"] = coverage["valid"] / coverage["rows"] if coverage["rows"] else None
+        cursor = None if end else _json(dict(coverage=coverage, recent=prev))
+        db.execute("INSERT OR REPLACE INTO search_cursors VALUES(?,?,?)", (key, n, cursor))
         if checkpoint:
             # CLI commits each successful page before the next network wait.
             checkpoint()
-        stats.update(exhausted=end or window, complete=end, next_page=n)
+        stats.update(exhausted=end or window, pagination_end=end, next_page=n,
+                     complete=end and not coverage["invalid"] and not coverage.get("prior_unknown"))
         if end or window or stalled:
             break
     return dict(stats, ids=list(seen))
