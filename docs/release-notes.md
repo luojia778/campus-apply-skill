@@ -1,6 +1,6 @@
-# Campus Apply v0.4.2-alpha · GitHub Pre-release 草稿
+# Campus Apply v0.4.2-alpha · GitHub Pre-release
 
-多端离线求职助手。当前是本地待复核版本，尚未发布。
+多端离线求职助手。GitHub Releases 已提供六项附件。标签保留审核时的原始说明。[后续路线图](../ROADMAP.md)仅用于规划。
 
 - 查询不建库、不维护或删除授权。旧库先备份，经原主端明确维护。
 - 中文状态按真实岗位编号汇报。PDF、加密及浏览器组件按需单独准备。两个办公包的入口只包含离线流程。

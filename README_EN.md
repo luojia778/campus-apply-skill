@@ -1,10 +1,12 @@
 # Campus Apply
 
-[简体中文](README.md)　·　**English**　·　[Installation](#installation)　·　[Verification](docs/verification.md)　·　[Apache-2.0](LICENSE)
+An open-source, multi-agent AI assistant for graduate job applications.
+
+[简体中文](README.md)　·　**English**　·　[Roadmap (Chinese)](ROADMAP.md)　·　[Installation](#installation)　·　[Verification](docs/verification.md)　·　[Apache-2.0](LICENSE)
 
 An Agent Skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.4.2-alpha is a local multi-agent candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+**v0.4.2-alpha is a pre-release available on GitHub Releases for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
 
 **Resume safely** — Ask for progress using the same local directory. A missing, busy or incompatible journal means the history is unknown. Report job IDs, pending checks and verified applications separately. Office hosts cannot unlock online operations through consent.
 

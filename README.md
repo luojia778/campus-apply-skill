@@ -1,10 +1,10 @@
-# Campus Apply · AI 校招自动投递助手
+# Campus Apply · 开源多智能体 AI 校招求职助手
 
-**中文**　·　[English](README_EN.md)　·　[安装](#安装)　·　[验证范围](docs/verification.md)　·　[隐私](.agents/skills/campus-apply/references/privacy.md)　·　[Apache-2.0](LICENSE)
+**中文**　·　[路线图](ROADMAP.md)　·　[English](README_EN.md)　·　[安装](#安装)　·　[验证范围](docs/verification.md)　·　[隐私](.agents/skills/campus-apply/references/privacy.md)　·　[Apache-2.0](LICENSE)
 
 把一份经过自己核对的简历用于多次校招申请。用自然语言告诉本地助手想找什么岗位，助手可以整理线索、检查资格、按字数调整经历、预演表单并跟踪官网回执。
 
-**v0.4.2-alpha 多端离线求职助手 · 本地发布候选版**　默认离线预演。豆包工作和 WorkBuddy 不支持在线投递。其他端如需操作招聘账号，仍须另行验证，并由本人逐岗授权、最终确认。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
+**v0.4.2-alpha 已在 GitHub Releases 预发布 · 多端离线求职助手**　默认离线预演。豆包工作和 WorkBuddy 不支持在线投递。其他端如需操作招聘账号，仍须另行验证，并由本人逐岗授权、最终确认。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
 
 **接续进度**　说“在上次的本地资料库中只读查看进度、待办和已核验申请，不要重新导入”。助手按岗位编号报告结果。基础离线无需安装可选依赖。查不到库、需要维护或有写入冲突时，先核对原目录和备份，不能据此判定投递数为零。
 
