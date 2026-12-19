@@ -71,6 +71,7 @@ def parser():
             cmd.add_argument("--gui", action="store_true", help="由本人在桌面窗口解锁或复核")
         return cmd
 
+    add("maintain", "由主端升级已有资料库并清理无效授权，先备份")
     add("ask", "用简短中文体验离线示例或查询进度").add_argument("text")
     for name in ("share", "unshare"):
         add(name, "本人在本地允许或撤销另一平台协作").add_argument("target", choices=platforms040.PLATFORMS)
@@ -190,7 +191,7 @@ def parser():
     return p
 
 
-def doctor(check_browser=None):
+def doctor(check_browser=None, agent="codex"):
     import setup_skill
     files = ["profile.json", "form.json", "blank.json", "jobs.json"]
     for asset in files:
@@ -200,7 +201,7 @@ def doctor(check_browser=None):
             "assets": len(files), "offline": True, "optional_modules": {
                 name: bool(importlib.util.find_spec(name)) for name in
                 ("pypdf", "playwright", "cryptography", "tkinter")},
-            **setup_skill.environment(check_browser)}
+            **setup_skill.environment(check_browser, agent=agent)}
 
 
 def demo(output=None, html_path=None):
@@ -312,6 +313,9 @@ def _profile(a, db, root, ui):
 
 def dispatch(a, root, db, ui=None):
     session040.dispatch_access(db, a, root)
+    if a.cmd == "maintain":
+        session040.require_owner(db)
+        return {"version": store.VERSION, "维护": "已检查资料库结构并清理无效授权，保留历史记录。"}
     if a.cmd in ("share", "unshare"):
         return session040.change_share(db, a.target, a.cmd == "unshare", ui)
     if a.cmd == "ask":
@@ -377,7 +381,7 @@ def dispatch(a, root, db, ui=None):
     if a.cmd == "stop":
         return store.request_stop(db)
     if a.cmd == "grants":
-        return flow.permissions(db)
+        return store.grant_view(db)
     if a.cmd == "revoke":
         return flow.revoke(db, a.id)
     if a.cmd == "protect":
@@ -442,9 +446,48 @@ def dispatch(a, root, db, ui=None):
     raise ValueError("Unknown command")
 
 
+READ_COMMANDS = frozenset({"status", "brief", "grants", "history", "todos", "events", "jobs",
+                           "screen", "profile", "review-profile", "show", "export", "index-query"})
+STATES = {"simulated": "已离线预演", "review": "待核实", "rejected": "已筛除", "new": "待筛选",
+          "eligible": "符合要求", "external": "已登记外部投递", "verified": "官网已核验",
+          "verify_only": "申请结果待核验", "center_verify_only": "个人中心待核验",
+          "center_preview": "个人中心预演", "center_verified": "个人中心已核验",
+          "hold": "预演暂停", "hold_live": "待人工核实"}
+
+
+def summarize(data, office):
+    if not isinstance(data, dict):
+        if isinstance(data, list):
+            for row in data:
+                if isinstance(row, dict) and ("state" in row or "status" in row):
+                    row["状态"] = STATES.get(row.get("state", row.get("status")), "需核对")
+        return data
+    summary = data.get("summary", data)
+    if "applications" in summary and "queue" in summary:
+        apps = summary["applications"]
+        verified = apps.get("verified", 0)
+        pending = apps.get("verify_only", 0)
+        data["概况"] = (f"岗位 {summary['jobs']} 个，已核验申请 {verified}，外部登记 {apps.get('external', 0)}，"
+                      f"结果待核验 {pending}。本次实际提交 0。"
+                      + ("办公端仅限离线，授权不能解锁联网和投递。" if office else ""))
+        data["申请统计"] = {"已核验": verified, "待核验": pending, "外部登记": apps.get("external", 0)}
+        data["岗位状态"] = {STATES.get(k, k): v for k, v in summary["queue"].items()}
+    for key in ("items", "jobs", "queue", "todos"):
+        if isinstance(data.get(key), list):
+            summarize(data[key], office)
+    if "duplicates" in data:
+        data["重复岗位数"] = data["duplicates"]
+    if "state" in data:
+        data["状态"] = STATES.get(data["state"], "需核对")
+    return data
+
+
 def main():
     if os.name != "nt":
         os.umask(0o077)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
     args = parser().parse_args()
     try:
         agent, env = session040.select(args)
@@ -457,7 +500,7 @@ def main():
                 result["environment_check"] = {"python_supported": sys.version_info >= (3, 10),
                                                "sqlite": sqlite3.sqlite_version}
         elif kind == "doctor":
-            result = (doctor(getattr(args, "check_browser", None)) if env == "local" else
+            result = (doctor(getattr(args, "check_browser", None), agent) if env == "local" else
                       {"version": store.VERSION, "python_supported": sys.version_info >= (3, 10),
                        "next": "仅可运行虚构示例，请在本人电脑核对依赖。"})
         else:
@@ -465,12 +508,24 @@ def main():
                 raise ValueError("当前环境仅能体验虚构示例。请先确认使用本地电脑和本地终端。")
             if kind == "guide" and args.cmd == "ask":
                 args.cmd, args.resume = "guide", None
-            root = store.home_path(session040.data_dir(agent, args.home))
+            location = session040.data_dir(agent, args.home)
+            reading = kind in READ_COMMANDS
+            root = store.existing(location) if reading or kind == "maintain" else store.home_path(location)
             use_ui = args.cmd in ("guide", "share") or getattr(args, "gui", False)
             with desktop.session() if use_ui else contextlib.nullcontext() as ui:
-                with contextlib.closing(store.connect(root, ask=ui.ask if ui else None,
-                                                     agent=agent, environment=env)) as db:
+                options = dict(ask=ui.ask if ui else None, agent=agent, environment=env)
+                manager = (store.query(root, **options) if reading else
+                           contextlib.closing(store.connect(root, **options, maintenance=kind == "maintain")))
+                with manager as db:
                     result = dispatch(args, root, db, ui)
+                    if reading and isinstance(result, dict) and kind in {"status", "brief"}:
+                        result["read_only"] = True
+                        if db.owner == agent and db.execute("SELECT count(*) FROM grants").fetchone()[0] > len(store.grant_view(db)):
+                            result["维护提示"] = "存在已失效或无法确认的记录，不能执行。请从原主端备份后运行 maintain。"
+        if kind in READ_COMMANDS or kind in {"demo", "import-jobs", "run", "preview"}:
+            result = summarize(result, agent in session040.OFFICE)
+        if agent in session040.OFFICE and isinstance(result, dict) and kind == "help":
+            result = dict(result, next="办公端仅限本地离线。授权不能解锁联网和投递。可查看进度、筛选或预演。")
         if isinstance(result, dict) and args.cmd in ("doctor", "ask", "demo"):
             result = dict(result, agent_platform=agent, environment=env)
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -486,6 +541,8 @@ def main():
             message = "文件已存在。请选择新文件，避免覆盖旧资料。"
         if isinstance(exc, FileNotFoundError):
             message = "未找到指定的本地文件或目录。"
+        if isinstance(exc, sqlite3.Error):
+            message = "资料库不可用。请结束并发操作，核实权限、版本与备份，勿重复申请。"
         print(json.dumps({"error": message}, ensure_ascii=False), file=sys.stderr)
         return 2
 

@@ -1,5 +1,7 @@
 # 本地资料保护
 
+**办公端优先规则**　豆包工作与 WorkBuddy 仅支持本地离线，授权也不能解锁在线搜岗、招聘账号、附件上传、保存、提交或官网核验。不得用 GUI、MCP、替换平台或其他智能体规避。以下涉及在线业务的说明仅适用于获准的其他平台。运行位置不明只做虚构示例。接续用同一目录的 `brief`、`status`、`todos`、`grants`，不要重跑 demo 或直接查库。按 job_id 对应岗位，勿凭列表顺序编号。
+
 **首次使用真实资料前，先运行 `status` 查看 `protection`。** 初始值 `plain` 表示资料以明文保存。离线演示使用临时目录和虚构资料，可以在没有加密依赖时运行。正式使用时请选独立的本机目录和个人系统账号，避开共享、同步及 Git 目录。
 
 `brief` 返回公开岗位标识及队列状态，避免向岗位名、城市和企业字段写入个人信息。用 `--save-notice` 保存的公告原文与资料库使用相同保护模式。在明文模式下创建的文件不会随以后开启加密而改变。岗位表中的公告仍作为公开信息处理。只导入有权使用且不含个人信息的单岗正文。
@@ -9,7 +11,7 @@
 在 Skill 目录执行以下命令。安装依赖可能需要访问软件源，启用保护本身只在本机运行。
 
 ```sh
-python -m pip install cryptography
+python -I -B -X utf8 scripts/setup_skill.py --platform ID --prepare --feature encryption --wheels PATH
 python scripts/campus.py status
 ```
 

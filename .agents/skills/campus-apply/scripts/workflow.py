@@ -142,6 +142,9 @@ def brief(db, limit=5, offset=0):
                     check_notice(dict(job, id=jid))
                 except ValueError:
                     hint += "。在线操作前须重新核实完整公告和开放状态"
+        if db.agent in session040.OFFICE:
+            hint = {"simulated": "仅本地预演，未申请", "review": "请人工核实岗位条件",
+                    "rejected": "已筛除", "new": "可在本地筛选"}.get(state, "仅查看历史，请本人核实，勿重投")
         actor = db.execute("""SELECT agent FROM events JOIN event_agent USING(seq)
                               WHERE job_id=? ORDER BY seq DESC LIMIT 1""", (jid,)).fetchone()
         items.append(dict(job_id=jid, state=state, next=hint, last_agent=actor[0] if actor else None,

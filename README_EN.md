@@ -4,7 +4,9 @@
 
 An Agent Skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.4.1-alpha is a local multi-agent candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+**v0.4.2-alpha is a local multi-agent candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+
+**Resume safely** — Ask for progress using the same local directory. A missing, busy or incompatible journal means the history is unknown. Report job IDs, pending checks and verified applications separately. Office hosts cannot unlock online operations through consent.
 
 **Upgrading** — Back up your existing journal and use it first. A conflicting or unreadable known journal blocks live enrollment. Check unresolved applications in the original workspace. Keep the protection markers. Other devices, unregistered legacy paths and manual applications still require your review. Both office packages enforce offline use in the core workflow.
 
@@ -14,16 +16,16 @@ For abbreviated commands in the reference files, add the actual host and environ
 
 | Host | Install | Evidence |
 | --- | --- | --- |
-| [Doubao Work](docs/doubao.md) | Extract the doubao ZIP and import the folder containing SKILL.md | C, full client verification pending |
+| [Doubao Work](docs/doubao.md) | Extract the doubao ZIP and import the folder containing SKILL.md | A, local offline workflow and session recovery only |
 | [WorkBuddy Office](docs/workbuddy.md) | Upload the workbuddy ZIP in Skills | C, bilingual metadata and offline checks |
 | [Codex](docs/alpha.md) | Universal package | B, project and user CLI discovery |
-| [Qoder CN](docs/developer-agents.md#qoder) | Universal package | B, three CLI discovery paths |
+| [Qoder CN](docs/developer-agents.md#qoder) | Universal package | B, CLI project discovery |
 | [TRAE CN SOLO](docs/developer-agents.md#trae) | Universal package, SOLO mode | C, filesystem layout |
 | [CodeBuddy Code](docs/developer-agents.md#codebuddy) | Universal package | C, sign-in required to create a session |
 | [Qwen Code](docs/developer-agents.md#qwen) | Universal package | B, registered in a new CLI session |
 | [OpenClaw](docs/developer-agents.md#openclaw) | Disposable workspace only | C, experimental |
 
-No host has passed full (A) acceptance. B means partial client verification. C covers packaging or offline tests only. The two office packages limit operations to offline tasks. Windows users can run `Install.cmd` from the extracted universal package. Choose one client and an empty project. Ask for an offline demo using fictional data. The standalone HTML works without Python. Hosted conversations may require an account and consume credits. Check the [matrix](docs/compatibility.md) and [guide](docs/quickstart.md) in Chinese.
+A covers the agreed local offline workflow in two client sessions. It does not establish support for live applications. B means partial client verification. C covers packaging or offline tests only. The two office packages limit operations to offline tasks. Windows users can run `Install.cmd` from the extracted universal package. Choose one client and an empty project. Ask for an offline demo using fictional data. The standalone HTML works without Python. Hosted conversations may require an account and consume credits. Check the [matrix](docs/compatibility.md) and [guide](docs/quickstart.md) in Chinese.
 
 Use the installer to upgrade, uninstall, restore or roll back the code. Back up data separately. Each platform has its own data directory by default. Only explicitly approved local collaborators can import public jobs and view screening or progress. Grants and browser access stay with the owner. Cloud and unknown environments are limited to fictional demos and basic diagnostics. Model providers may receive tool output. Never paste credentials or real résumés into a chat.
 
@@ -37,7 +39,7 @@ The `brief` command returns a short handoff without reading résumé contents. L
 
 > Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.4.1-alpha.html` from the distribution or ask Codex to generate a new report.
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.4.2-alpha.html` from the distribution or ask Codex to generate a new report.
 
 | Job | Outcome | Reason |
 | --- | --- | --- |
@@ -50,11 +52,11 @@ The demo runs three fictional jobs through the actual screening and preview code
 ## Installation
 
 The following example targets Codex. Select your host above for platform-specific instructions.
-For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2, v0.3.0, v0.3.1-alpha or v0.4.0-alpha install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
+For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2, v0.3.0, v0.3.1-alpha, v0.4.0-alpha or v0.4.1-alpha install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. Read-only commands never initialize or upgrade a journal. Have the original owner run `maintain` after a backup. Migration clears previous grants and keeps the application history.
 
 Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-1. Verify `campus-apply-v0.4.1-alpha.zip` against `SHA256SUMS-v0.4.1-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.4.1-alpha.zip` source package instead.
+1. Verify `campus-apply-v0.4.2-alpha.zip` against `SHA256SUMS-v0.4.2-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.4.2-alpha.zip` source package instead.
 2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
 3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 
@@ -65,7 +67,7 @@ From the extracted `campus-apply` directory, use your local Python launcher. On 
 
 ```sh
 python -B -X utf8 scripts/setup_skill.py --user
-python -B -X utf8 scripts/campus.py doctor
+python -B -X utf8 scripts/campus.py --platform codex --environment local doctor
 python -B -X utf8 scripts/campus.py demo
 ```
 
@@ -74,11 +76,11 @@ Replace `--user` with `--project PATH` to limit installation to one project. Onl
 The following commands download optional packages for PDFs, local encryption and browser operations into a dedicated per-user environment. Ask Codex to handle them if preferred.
 
 ```sh
-python -B -X utf8 scripts/setup_skill.py --prepare
-python -B -X utf8 scripts/setup_skill.py --run doctor
+python -I -B -X utf8 scripts/setup_skill.py --platform codex --prepare --feature pdf
+python -B -X utf8 scripts/setup_skill.py --platform codex --environment local --run doctor
 ```
 
-Use an existing Chrome or Edge installation, or add `--browser` to `--prepare` to download Chromium. For offline package installation use `--wheels PATH` with a trusted, complete set of compatible wheels. The desktop editor requires a graphical session and Tk. Some Linux distributions package Tk separately.
+This example prepares PDF support only. Use `--feature encryption` separately. Only non-office hosts can request `--feature browser`, optionally with `--browser` for a Chromium download. Office hosts require local wheels. Basic offline use works without a prepared environment. For offline package installation use `--wheels PATH` with a trusted, complete set of compatible wheels. The desktop editor requires a graphical session and Tk. Some Linux distributions package Tk separately.
 
 Ask for an offline browser startup check or use `doctor --check-browser msedge`. Other choices are `chrome` and `chromium`. This optional check uses a fresh session with a blank local page. A normal environment check does not open a browser.
 

@@ -4,7 +4,9 @@
 
 把一份经过自己核对的简历用于多次校招申请。用自然语言告诉本地助手想找什么岗位，助手可以整理线索、检查资格、按字数调整经历、预演表单并跟踪官网回执。
 
-**v0.4.1-alpha 多智能体本地候选版**　默认离线预演。真实投递需要本人逐岗授权和最后确认。可以用真实公开列表查找线索。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
+**v0.4.2-alpha 多端离线求职助手 · 本地发布候选版**　默认离线预演。豆包工作和 WorkBuddy 不支持在线投递。其他端如需操作招聘账号，仍须另行验证，并由本人逐岗授权、最终确认。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
+
+**接续进度**　说“在上次的本地资料库中只读查看进度、待办和已核验申请，不要重新导入”。助手按岗位编号报告结果。基础离线无需安装可选依赖。查不到库、需要维护或有写入冲突时，先核对原目录和备份，不能据此判定投递数为零。
 
 **升级提醒**　请先备份并使用原来的资料库。若另一已知库中有申请、待核结果或未完成授权，先回原库核对。不要新建空库或删除标记来重试。办公端仅限离线，不会通过核心接口授权或操作招聘账号。
 
@@ -16,16 +18,16 @@
 
 | 平台 | 下载后怎么做 | 当前验证 |
 | --- | --- | --- |
-| [豆包工作](docs/doubao.md) | 解压豆包专用包，上传入口文件所在文件夹 | C，包内离线流程通过，客户端完整验收待确认 |
+| [豆包工作](docs/doubao.md) | 解压豆包专用包，上传入口文件所在文件夹 | A，仅本机离线建档、筛选、预演和跨会话恢复 |
 | [WorkBuddy 办公](docs/workbuddy.md) | 通过技能管理上传 WorkBuddy 专用包 | C，已核对双语入口，客户端导入待验 |
 | [Codex](docs/alpha.md) | 通用包，选择项目或个人安装 | B，CLI 在项目级和用户级识别 |
-| [Qoder CN](docs/developer-agents.md#qoder) | 通用包，选择 Qoder CN | B，CLI 三种目录识别 |
+| [Qoder CN](docs/developer-agents.md#qoder) | 通用包，选择 Qoder CN | B，CLI 项目级识别 |
 | [TRAE 中国版 SOLO](docs/developer-agents.md#trae) | 通用包，选择 TRAE，进入 SOLO | C，目录及独立程序 |
 | [CodeBuddy Code](docs/developer-agents.md#codebuddy) | 通用包，选择编程端 | C，新会话需登录 |
 | [Qwen Code](docs/developer-agents.md#qwen) | 通用包，选择 Qwen | B，CLI 新会话列出技能 |
 | [OpenClaw](docs/developer-agents.md#openclaw) | 只用独立实验工作区 | C，未接网关 |
 
-**暂无 A 级客户端。** 办公适配只支持本地离线步骤。没有终端权限时可以直接打开演示 HTML。Windows 用户可双击通用包中的 `Install.cmd`。本地演示不需要 ChatGPT、API 或订阅。各智能体对话可能需登录、付费或消耗额度。请只向可信工具开放最小范围。
+**A 级仅表示约定的本地离线流程已在客户端跑通。** 办公适配只支持本地离线步骤。没有终端权限时可以直接打开演示 HTML。Windows 用户可双击通用包中的 `Install.cmd`。本地演示不需要 ChatGPT、API 或订阅。各智能体对话可能需登录、付费或消耗额度。请只向可信工具开放最小范围。
 
 ## 从上次进度继续
 
@@ -45,16 +47,16 @@
 | 算法研究 | 已筛除 | 最低学历为硕士，示例资料为本科 |
 | 产品分析 | 待核实 | 公告摘要缺少完整硬门槛 |
 
-**实际投递为 0。** 可直接打开随包提供的 `campus-apply-demo-v0.4.1-alpha.html`，也可以让助手在本机重新生成。示例使用临时库，体验结束后个人台账不会多出三条申请。
+**实际投递为 0。** 可直接打开随包提供的 `campus-apply-demo-v0.4.2-alpha.html`，也可以让助手在本机重新生成。示例使用临时库，体验结束后个人台账不会多出三条申请。
 
 ## 安装
 
 以下为 Codex 示例，其他平台请从上方选择对应入口。
-从旧版升级时，先结束自己的旧版前台队列并备份私有数据。默认不会覆盖不同版本。可让 Codex 在新版解压目录用 `python scripts/setup_skill.py --user --upgrade` 升级未经修改的 v0.2.2、v0.3.0、v0.3.1-alpha 或 v0.4.0-alpha，旧代码保留在 `skills` 同级的 `campus-apply-backup-v<version>`。项目安装将 `--user` 换为 `--project PATH`。仅接受能从原始脚本逐字节重建的当前 Python 缓存。有个人修改、其他额外文件或其他版本时另选空项目。确认只加载新版后再打开原数据目录，首次打开会撤销旧授权。历史回执和已登记记录仍然保留。
+从旧版升级时，先结束自己的旧版前台队列并备份私有数据。默认不会覆盖不同版本。可让 Codex 在新版解压目录用 `python scripts/setup_skill.py --user --upgrade` 升级未经修改的 v0.2.2、v0.3.0、v0.3.1-alpha、v0.4.0-alpha 或 v0.4.1-alpha，旧代码保留在 `skills` 同级的 `campus-apply-backup-v<version>`。项目安装将 `--user` 换为 `--project PATH`。仅接受能从原始脚本逐字节重建的当前 Python 缓存。有个人修改、其他额外文件或其他版本时另选空项目。确认只加载新版后再打开原数据目录，先核对原目录和备份，再由主端执行 `maintain`。只读查询不会升级旧库，维护或首次写入会撤销旧授权。历史回执和已登记记录仍然保留。
 
 需要支持 Skills 的 Codex 和本机 Python 3.10 或更高版本。基础离线流程只用 Python 标准库。无需配置独立 API Key、邮箱、代理或私人程序。
 
-1. 选择 `campus-apply-v0.4.1-alpha.zip`，核对 `SHA256SUMS-v0.4.1-alpha.txt` 并解压。完整源码包 `campus-apply-skill-v0.4.1-alpha.zip` 另含测试和开发说明。
+1. 选择 `campus-apply-v0.4.2-alpha.zip`，核对 `SHA256SUMS-v0.4.2-alpha.txt` 并解压。完整源码包 `campus-apply-skill-v0.4.2-alpha.zip` 另含测试和开发说明。
 2. 在 Codex 打开解压位置，直接说“请检查本地校招助手安装包的校验值和内容，把 campus-apply 安装到我当前的项目。检查依赖，先做离线演示，不要联网”。如果校验清单在其他位置，请一并指明。
 3. 新开会话，输入 `$campus-apply` 加需求。未出现时重新打开项目或重启 Codex。完整源码已内置项目级 Skill，打开该目录即可按需加载。
 
@@ -65,7 +67,7 @@
 
 ```sh
 python -B -X utf8 scripts/setup_skill.py --user
-python -B -X utf8 scripts/campus.py doctor
+python -B -X utf8 scripts/campus.py --platform codex --environment local doctor
 python -B -X utf8 scripts/campus.py demo
 ```
 
@@ -74,11 +76,11 @@ python -B -X utf8 scripts/campus.py demo
 需要加密、PDF 或浏览器时，让助手在你允许后下载可选依赖。也可从 Skill 目录执行下列命令，在个人目录中创建独立 Python 环境。
 
 ```sh
-python -B -X utf8 scripts/setup_skill.py --prepare
-python -B -X utf8 scripts/setup_skill.py --run doctor
+python -I -B -X utf8 scripts/setup_skill.py --platform codex --prepare --feature pdf
+python -B -X utf8 scripts/setup_skill.py --platform codex --environment local --run doctor
 ```
 
-已有 Chrome 或 Edge 可直接选用。没有合适浏览器时才给 `--prepare` 加 `--browser` 下载 Chromium。完全离线安装依赖可加 `--wheels PATH`，目录需包含适合本机 Python 和操作系统的所有依赖。图形向导需要本机图形桌面和 Tk。有些 Linux 发行版需要另装对应 Python 的 Tk 软件包。
+上例只安装文字型 PDF 支持。加密单独选 `--feature encryption`。仅非办公端确需浏览器时选 `--feature browser`，没有合适浏览器且本人同意下载 Chromium 时才加 `--browser`。办公端只用本地离线依赖包。完全离线安装依赖可加 `--wheels PATH`，目录需包含适合本机 Python 和操作系统的所有依赖。图形向导需要本机图形桌面和 Tk。有些 Linux 发行版需要另装对应 Python 的 Tk 软件包。
 
 想确认浏览器能否真正启动，可以说“用独立空白页离线检查 Edge”。助手会运行 `doctor --check-browser msedge`，也可以选择 `chrome` 或 `chromium`。默认检查不打开浏览器。
 

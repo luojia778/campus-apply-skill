@@ -1,7 +1,7 @@
 """Non-destructive installation of this skill and optional per-user Python runtime."""
 import argparse
 import hashlib
-import importlib.util
+import importlib
 import json
 import os
 import py_compile
@@ -21,7 +21,7 @@ if __name__ == "__main__":
 
 import platforms040 as adapters
 
-VERSION = "0.4.1-alpha"
+VERSION = "0.4.2-alpha"
 LEGACY_FILES = """
 LICENSE SKILL.md agents/openai.yaml
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
@@ -36,7 +36,31 @@ scripts/platforms040.py scripts/install_ui.py scripts/session040.py scripts/assi
 references/platforms.md Install.cmd
 """.split()
 FILES = V040_FILES + ["scripts/history041.py"]
-OPTIONAL = ["cryptography>=43,<53", "playwright>=1.50,<2", "pypdf>=5,<8"]
+FEATURES = {"pdf": ("pypdf>=5,<8", "pypdf"),
+            "encryption": ("cryptography>=43,<53", "cryptography.hazmat.primitives.ciphers.aead"),
+            "browser": ("playwright>=1.50,<2", "playwright.sync_api")}
+
+
+def _office(agent):
+    return agent in {"doubao", "workbuddy"} or (BASE/"assets/host.json").is_file()
+
+
+def capabilities(agent):
+    office = _office(agent)
+    result = {"基础离线": "可用。TXT、DOCX、建档、筛选和预演无需安装可选组件。"}
+    for feature, label in (("pdf", "文字型 PDF"), ("encryption", "资料加密"), ("browser", "浏览器")):
+        if feature == "browser" and office:
+            result[label] = "办公端不支持在线操作，授权不能解锁，无需安装浏览器组件。"
+            continue
+        spec, module = FEATURES[feature]
+        try:
+            importlib.import_module(module)
+            result[label] = ("组件已加载。实际使用需独立浏览器和获准的本地主端。" if feature == "browser"
+                             else "当前解释器已加载组件")
+        except Exception:
+            result[label] = f"可选组件 {spec.split('>')[0]} 不可用，仅在本人同意后单独准备 {feature}。"
+    return result
+
 
 
 def _runtime():
@@ -61,15 +85,19 @@ def _available(channel):
     return any(shutil.which(name) for name in names)
 
 
-def environment(check_browser=None):
+def environment(check_browser=None, *, agent=None):
+    office = _office(agent)
+    if office and check_browser:
+        raise ValueError("办公端仅限离线，无需启动浏览器")
     result = {"system": sys.platform, "gui_session": (os.name == "nt" or sys.platform == "darwin"
               or bool(os.environ.get("DISPLAY"))),
               "desktop_browsers": [c for c in ("chrome", "msedge") if _available(c)],
               "browser_tested": False,
-              "optional_setup": ("python" if os.name == "nt" else "python3")
-                                + " -X utf8 scripts/setup_skill.py --prepare",
+              "功能检查": capabilities(agent),
+              "环境提示": "runtime_ready 只表示另建的专用环境是否就绪，不影响基础离线功能。请以当前解释器功能检查为准。",
+              "optional_setup": "仅按需选择 pdf、encryption" + ("，办公端仅用本地离线依赖包。" if office else " 或 browser。"),
               "runtime_ready": _binary().is_file() and (_runtime()/".ready").is_file()}
-    if importlib.util.find_spec("playwright"):
+    if check_browser and not office:
         # Check a local installation without launching a browser or connecting to a session.
         try:
             from playwright.sync_api import sync_playwright
@@ -114,6 +142,7 @@ ORIGINALS = {
     "f0cbe762cd67eaa20bd564d36b4b2d857c93141334845db6468b05bdd0f81cff": "0.3.0",
     "69fa71b2b61f945a92a05ec3bb0a9e18fb0b6f28cbc945fd5fd4cd106864c7df": "0.3.1-alpha",
     "044886a42c3da18e4ec3e0b5c094df628813e666285d6bccfd4ddcb34efe4c74": "0.4.0-alpha",
+    "634fdec6f21d622d67222d679a06a53a06a7873cc9e3c8ecae141c0b4d6ecd5b": "0.4.1-alpha",
 }
 
 
@@ -203,7 +232,8 @@ def _inventory(path, fileset, installed, expected=None):
 
 
 def _previous(path, installed=None):
-    files = V040_FILES if (path/"scripts/session040.py").is_file() else LEGACY_FILES
+    files = (FILES if (path/"scripts/history041.py").is_file() else
+             V040_FILES if (path/"scripts/session040.py").is_file() else LEGACY_FILES)
     return _inventory(path, files, installed or path)
 
 
@@ -245,7 +275,7 @@ def install(folder, *, upgrade=False):
             return {"skill": "campus-apply", "installed": False, "current": True}
         version = _previous(target) if upgrade else None
         if not version:
-            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0、v0.3.1-alpha、v0.4.0-alpha 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
+            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0、v0.3.1-alpha、v0.4.0-alpha、v0.4.1-alpha 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
         # Keep old code outside the skill discovery tree, on the same volume.
         backup = folder.parent/f"campus-apply-backup-v{version}"
         if backup.exists() or backup.is_symlink():
@@ -322,7 +352,14 @@ def manage(folder, action="install", rollback=None):
             "warning": "仅回退代码。旧版不得接管新资料库或已进行的申请。"}
 
 
-def prepare(*, wheels=None, browser=False):
+def prepare(*, feature, wheels=None, browser=False, agent=None):
+    if feature not in FEATURES or (browser and feature != "browser"):
+        raise ValueError("先选择需要的组件。--browser 仅搭配 --feature browser")
+    if _office(agent) and (feature == "browser" or not wheels):
+        raise ValueError("办公端不准备浏览器，仅支持本人提供的离线 PDF 或加密依赖包")
+    if wheels and (browser or str(wheels).startswith(("\\\\", "//")) or not Path(wheels).is_dir()):
+        raise ValueError("请选本地依赖目录，不同时下载浏览器")
+    spec, module = FEATURES[feature]
     target = _runtime()
     if target.resolve() != target or target.is_symlink():
         raise ValueError("运行环境位置存在链接")
@@ -335,14 +372,14 @@ def prepare(*, wheels=None, browser=False):
     if wheels:
         install_args = ["--no-index", "--find-links", str(Path(wheels).resolve())]
     subprocess.run([str(python), "-I", "-m", "pip", "--disable-pip-version-check", "install",
-                    "--only-binary=:all:", "--quiet", *install_args, *OPTIONAL], check=True)
-    subprocess.run([str(python), "-I", "-c", "import cryptography, pypdf, playwright.sync_api"], check=True)
+                    "--only-binary=:all:", "--quiet", *install_args, spec], check=True)
+    subprocess.run([str(python), "-I", "-c", "import " + module], check=True)
     if browser:
         subprocess.run([str(python), "-I", "-m", "playwright", "install", "chromium"], check=True)
     marker = target/".ready"
     if not marker.exists():
         marker.touch(mode=0o600, exist_ok=False)
-    return {"runtime_ready": True, "browser_installed": browser}
+    return {"runtime_ready": True, "feature": feature, "browser_installed": browser}
 
 
 class _Once(argparse.Action):
@@ -368,6 +405,7 @@ def main():
     action.add_argument("--restore", action="store_true", help="恢复卸载时保留的同版代码")
     action.add_argument("--rollback", action=_Once, choices=tuple(ORIGINALS.values()),
                         help="恢复升级前代码，不回退资料库")
+    p.add_argument("--feature", choices=FEATURES, action=_Once, help="仅准备所选功能的组件")
     p.add_argument("--prepare", action="store_true", help="为此用户安装可选依赖")
     p.add_argument("--wheels", type=Path, help="指定本人信任的离线 wheel 目录")
     p.add_argument("--browser", action="store_true", help="明确下载 Chromium")
@@ -378,6 +416,8 @@ def main():
     operation = next((k for k in ("upgrade", "uninstall", "restore", "rollback") if getattr(args, k)), "install")
     if operation != "install" and not (args.user or args.project):
         p.error("请指定 --user 或 --project")
+    if args.prepare != bool(args.feature):
+        p.error("按需使用 --prepare --feature pdf、encryption 或 browser。基础离线无需安装。")
     if args.environment and args.run is None:
         p.error("--environment 仅搭配 --run 使用")
     if args.detect or args.gui:
@@ -411,8 +451,8 @@ def main():
         folder = adapters.skills_dir(platform, args.project)
         result.update(manage(folder, operation, args.rollback), platform=platform)
     if args.prepare:
-        result.update(prepare(wheels=args.wheels, browser=args.browser))
-    print(json.dumps(result or environment(), ensure_ascii=False))
+        result.update(prepare(feature=args.feature, wheels=args.wheels, browser=args.browser, agent=args.platform))
+    print(json.dumps(result or environment(agent=args.platform), ensure_ascii=False))
     return 0
 
 

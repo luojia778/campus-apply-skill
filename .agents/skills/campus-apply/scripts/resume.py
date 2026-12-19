@@ -91,7 +91,7 @@ def _read(path):
         try:
             from pypdf import PdfReader
         except ImportError as exc:
-            raise ValueError("解析 PDF 需要安装 pypdf") from exc
+            raise ValueError("文字型 PDF 需要 pypdf，请经本人确认后在专用环境单独准备 pdf 组件，或使用 TXT、DOCX") from exc
         with path.open("rb") as stream:
             pdf = PdfReader(stream)
             if pdf.is_encrypted or len(pdf.pages) > 30:

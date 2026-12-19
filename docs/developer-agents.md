@@ -2,7 +2,7 @@
 
 [Qoder CN](#qoder) · [TRAE 中国版 SOLO](#trae) · [CodeBuddy Code](#codebuddy) · [Qwen Code](#qwen) · [OpenClaw](#openclaw) · [升级和回退](#升级和回退)
 
-适用 v0.4.1-alpha。官方资料查阅于 2026-12-19。文中“日志”指当日查到的官方版本记录，实际安装版本以客户端“关于”或版本输出为准。B 表示真实客户端识别后仅完成部分验证，C 表示只证实安装格式或离线模拟。**这些平台均未通过真实模型的全流程验收，也未验证招聘账号写入。**
+适用 v0.4.2-alpha。官方资料查阅于 2026-12-19。文中“日志”指当日查到的官方版本记录，实际安装版本以客户端“关于”或版本输出为准。B 表示真实客户端识别后仅完成部分验证，C 表示只证实安装格式或离线模拟。**这些平台均未通过真实模型的全流程验收，也未验证招聘账号写入。**
 
 ## 三步试用
 
@@ -20,7 +20,7 @@
 2. 在项目新会话里输入 `/campus-apply` 或说上面的试用语。CLI 用户可在项目目录运行 `qodercn skills list` 查看来源。若未加载，检查[目录信任和刷新](https://docs.qoder.cn/cli/troubleshoot-loading)，只信任已审核的项目。CLI 的 `skills install` 支持本地文件夹、ZIP 和 Git 仓库；使用确定版本的本地文件，保留安全提示。
 3. [本地终端](https://docs.qoder.cn/user-guide/editor/terminal)可请求运行 Python，先核对命令与 PowerShell 工作目录。IDE 支持 [MCP](https://docs.qoder.cn/user-guide/guide-for-using-mcp)，CLI 有子智能体和历史会话。浏览器自动化、定时任务受[套餐及额度](https://docs.qoder.cn/product-overview/billing-description)限制。登录后的模型调用、远程任务及 GUI 控制没有实测。
 
-**实测**　Windows 独立目录运行官方 npm 包 `@qodercn-ai/qoderclicn` 1.2.1。用通用安装器分别安装项目级和用户级，另在项目级 `.agents/skills` 放入同一完整文件集。每次只保留一个有效入口，三次 `skills list` 均列出 `campus-apply [on]`、对应路径和新版中文描述。卸载测试实例后清单为空。未登录 IDE，未测试原生远程安装。
+**实测**　本轮确认项目级识别。以下三种路径为上一轮记录。Windows 独立目录运行官方 npm 包 `@qodercn-ai/qoderclicn` 1.2.1。用通用安装器分别安装项目级和用户级，另在项目级 `.agents/skills` 放入同一完整文件集。每次只保留一个有效入口，三次 `skills list` 均列出 `campus-apply [on]`、对应路径和新版中文描述。卸载测试实例后清单为空。未登录 IDE，未测试原生远程安装。
 
 ## trae
 
@@ -40,7 +40,7 @@
 2. CLI 登录后打开 `/skills` 检查启用状态，选择 `/campus-apply` 或描述试用需求。只开放测试项目。[访问策略](https://www.codebuddy.cn/docs/cli/iam)约束文件、Shell 和 MCP。Windows 可能选择 PowerShell。需要本地 Python；浏览器、GUI、后台会话和多智能体协作均不应替代核心程序或用户确认。
 3. 编程端和办公端需分别核对目录与授权。同账号可能[共享积分](https://www.codebuddy.cn/docs/ide/Account/pricing)，不能混用两者的兼容性结论。核对[安全与隐私设置](https://www.codebuddy.cn/docs/ide/Support/security-privacy)，不上传个人库至远程工作区。
 
-**实测**　Windows 独立目录运行官方 `@tencent-ai/codebuddy-code` 2.191.3。项目安装后，按[公开 ACP 协议](https://www.codebuddy.cn/docs/cli/acp)完成初始化，但创建会话返回 `-32000 Authentication required`。尚未获得命令清单，未确认客户端已识别 Skill。没有代用户登录或调用模型。
+**历史实测**　Windows 独立目录运行官方 `@tencent-ai/codebuddy-code` 2.191.3。项目安装后，按[公开 ACP 协议](https://www.codebuddy.cn/docs/cli/acp)完成初始化，但创建会话返回 `-32000 Authentication required`。尚未获得命令清单，未确认客户端已识别 Skill。没有代用户登录或调用模型。
 
 ## qwen
 
@@ -62,7 +62,7 @@
 2. 选“OpenClaw（实验）”和“指定项目”，选择独立智能体的实际工作区，目标 `skills/campus-apply`。项目 `.agents/skills`、用户 `~/.agents/skills` 及 `~/.openclaw/skills` 也可能被发现，不建议在共用目录安装。原生命令支持本地文件夹和 Git 来源。未验证本包的 ZIP 上传，勿改常用 Gateway、角色或通信渠道。
 3. 在独立工作区可用 `openclaw skills lint` 检查引用。`skills list` 可能连接选定的 Gateway，仅在本人确认的独立实例中检查后开启新会话。提示“用 Campus Apply 做一次离线演示”。[工具策略](https://docs.openclaw.ai/tools/index.html)可能限制读文件、终端、浏览器、MCP 或子任务；后台会话可能运行在另一台主机。没有本地工具权限就回到离线演示。模型与渠道可能另需认证和计费。
 
-**实测**　隔离安装 CLI 2026.12.16，限制网络并单独设置工作区、配置和状态路径。安装前后 `skills lint --json` 的计数从 18 变为 19。两次均报告同一内置 `diagnose-gateway` 引用缺失并以 1 退出，未报告 Campus Apply 引用错误。前版 `skills list` 因无法加载设备身份失败，本轮只用独立离线副本做 lint，未连接任何网关。未验证运行时清单、模型、消息渠道或网关任务。
+**历史实测**　隔离安装 CLI 2026.12.16，限制网络并单独设置工作区、配置和状态路径。安装前后 `skills lint --json` 的计数从 18 变为 19。两次均报告同一内置 `diagnose-gateway` 引用缺失并以 1 退出，未报告 Campus Apply 引用错误。前版 `skills list` 因无法加载设备身份失败，上轮只用独立离线副本做 lint，未连接任何网关。未验证运行时清单、模型、消息渠道或网关任务。
 
 ## 升级和回退
 

@@ -16,7 +16,7 @@ import history041
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.4.1-alpha"
+VERSION = "0.4.2-alpha"
 
 
 def pack(value):
@@ -73,7 +73,80 @@ def home_path(value=None):
     return root
 
 
-def connect(root, ask=None, *, agent="library", environment="local"):
+UPGRADES = {201, 202, 300, 301, 400, 401, 402}
+TABLES = frozenset("""workspace_owner shared_agents journal_upgrades jobs job_links search_cursors
+    profiles onboarding drafts queue grants applications external_scope preview_retry centers
+    grant_scopes grant_context event_agent source_runs observations events worker worker_control changes""".split())
+MAINTENANCE = "资料库版本或结构需要核实，历史未知。请先备份，由原主端执行 maintain。"
+BUSY = "资料库正在写入或有未处理的日志，历史未知。请等写入结束再查，不要删除日志或重复申请。"
+DAMAGED = "资料库不完整、损坏或不可读，历史未知。请检查权限并核对完整备份，勿新建空库重投。"
+
+
+def existing(value):
+    path = local(value).absolute()
+    if not history041._root(path) or not history041._present(path/"journal.sqlite3"):
+        raise ValueError("此位置没有已初始化的资料库，历史未知。请核对原路径；首次使用请明确建档。")
+    return private_path(path)
+
+
+def _layout(db):
+    names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "journal_upgrades" not in names:
+        raise ValueError(MAINTENANCE)
+    versions = {r[0] for r in db.execute("SELECT version FROM journal_upgrades")}
+    if versions != UPGRADES:
+        raise ValueError(MAINTENANCE)
+    if not TABLES <= names:
+        raise ValueError(DAMAGED)
+
+
+@contextlib.contextmanager
+def query(root, ask=None, *, agent, environment):
+    """Hold one read snapshot. No recovery, enrollment, schema writes or runtime locks."""
+    path = root/"journal.sqlite3"
+    try:
+        if any(os.path.lexists(str(path)+tail) for tail in ("-journal", "-wal", "-shm")):
+            raise ValueError(BUSY)
+        with history041.readonly(path, factory=vault.Connection) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA temp_store=MEMORY")
+            _layout(db)
+            session040.attach(db, root, agent, environment, readonly=True)
+            vault.attach(db, ask=ask)
+            db.readonly = True
+            yield db
+    except (sqlite3.Error, OSError) as exc:
+        busy = getattr(exc, "sqlite_errorcode", 0) in (5, 6) or "locked" in str(exc)
+        raise ValueError(BUSY if busy else DAMAGED) from None
+    except ValueError as exc:
+        if str(exc) == history041.BLOCKED:
+            raise ValueError(DAMAGED) from None
+        raise
+
+
+def grant_view(db):
+    """List candidates only. Never unlock a profile, claim or authorize while querying."""
+    if db.agent != db.owner or db.agent in session040.OFFICE or session040.package_host() in session040.OFFICE:
+        return []
+    rows = db.execute("""SELECT g.job_id,scope,expires,claimed AS in_progress
+        FROM grants g JOIN grant_scopes USING(job_id) JOIN grant_context USING(job_id)
+        JOIN queue q USING(job_id) JOIN drafts d ON d.hash=g.draft AND d.job_id=g.job_id
+        WHERE binding=? AND g.expires>? AND typeof(g.expires)='integer' AND g.claimed IN (0,1)
+        AND g.draft=q.draft AND length(g.nonce)>0
+        AND ((scope='apply' AND q.state='simulated') OR (scope='center' AND q.state='center_preview'))
+        AND g.job_id NOT IN (SELECT job_id FROM applications)
+        AND g.job_id NOT IN (SELECT job_id FROM centers WHERE state='center_verify_only')
+        AND NOT EXISTS(SELECT 1 FROM onboarding) ORDER BY expires""", (db.binding, stamp())).fetchall()
+    if rows:
+        try:
+            session040.pin_live_home(db)
+        except (OSError, ValueError):
+            return []
+    return [dict(row, executable=False, note="仅为待复核记录，执行前必须重新检查资格、材料、历史与本人授权")
+            for row in rows]
+
+
+def connect(root, ask=None, *, agent="library", environment="local", maintenance=False):
     if environment != "local":
         raise ValueError("云端或未知环境禁止连接资料库")
     path = root/"journal.sqlite3"
@@ -89,6 +162,19 @@ def connect(root, ask=None, *, agent="library", environment="local"):
         with db:
             db.execute("BEGIN IMMEDIATE")
             session040.attach(db, root, agent, environment)
+            if maintenance:
+                session040.require_owner(db)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='journal_upgrades'").fetchone():
+                known = {r[0] for r in db.execute("SELECT version FROM journal_upgrades")}
+                if known - UPGRADES:
+                    raise ValueError("资料库版本未知，请使用匹配的原版本核实")
+                if 402 in known:
+                    # Earlier upgrade markers may be missing in legacy recovery fixtures.
+                    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    if not TABLES <= tables:
+                        raise ValueError(DAMAGED)
+                elif db.agent != db.owner:
+                    raise ValueError(MAINTENANCE)
             jobs.init(db)
     except BaseException:
         db.close()
@@ -211,6 +297,10 @@ def connect(root, ask=None, *, agent="library", environment="local"):
                 db.execute("DELETE FROM grants")
             if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(401)").rowcount:
                 db.execute("DELETE FROM grants")
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(402)").rowcount:
+                db.execute("DELETE FROM grants")
+            _layout(db)
+            db.execute("DELETE FROM grants WHERE typeof(expires)<>'integer' OR expires<=?", (stamp(),))
             if db.owner in session040.OFFICE:
                 db.execute("DELETE FROM grants")
             db.execute("""DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)
@@ -369,8 +459,9 @@ def status(db):
             "jobs": db.execute("SELECT count(*) FROM jobs").fetchone()[0],
             "queue": dict(db.execute("SELECT state,count(*) FROM queue GROUP BY state")),
             "applications": dict(db.execute("SELECT state,count(*) FROM applications GROUP BY state")),
-            "active_grants": db.execute("SELECT count(*) FROM grants WHERE claimed=0 AND expires>?",
-                                        (stamp(),)).fetchone()[0]}
+            "active_grants": (sum(not row["in_progress"] for row in grant_view(db))
+                                if getattr(db, "readonly", False) else db.execute("SELECT count(*) FROM grants WHERE claimed=0 AND expires>?",
+                                        (stamp(),)).fetchone()[0])}
 
 
 def history(db, detailed=False):

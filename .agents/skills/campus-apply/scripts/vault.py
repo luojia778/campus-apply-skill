@@ -31,7 +31,7 @@ def _crypto():
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     except (ImportError, OSError):
-        raise ValueError("资料加密需要 cryptography，请先运行 python -m pip install cryptography") from None
+        raise ValueError("资料加密需要 cryptography。请经本人同意后在独立环境用 --prepare --feature encryption 安装，勿在全局环境执行 pip install。") from None
     return AESGCM, Scrypt
 
 

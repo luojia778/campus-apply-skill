@@ -41,7 +41,7 @@ def check_online(agent, environment):
     if environment != "local":
         raise ValueError("云端或未知环境不能联网或使用招聘账号")
     if agent in OFFICE or package_host() in OFFICE:
-        raise ValueError("办公端适配限本地离线操作，请从获准保存的岗位结果开始")
+        raise ValueError("办公端仅限本地离线，授权也不能解锁联网或投递。可导入获准保存的岗位结果。")
 
 
 def online_command(args):
@@ -62,7 +62,7 @@ def select(args):
         if args.cmd not in {"demo", "ask", "doctor"} or any(
                 getattr(args, key, None) for key in ("check_browser", "export", "html")):
             raise ValueError("云端或未知环境仅可运行示例和基本检查，请在本人电脑继续")
-    if online_command(args):
+    if online_command(args) or (agent in OFFICE and (args.cmd == "index-query" or getattr(args, "check_browser", None))):
         check_online(agent, environment)
     return agent, environment
 
@@ -76,17 +76,20 @@ def data_dir(agent, selected):
     return Path.home()/(".campus-apply-" + agent)
 
 
-def attach(db, root, agent, environment):
+def attach(db, root, agent, environment, *, readonly=False):
     """Run in the opening immediate transaction, before migrating any prior journal."""
     if environment != "local" or (agent not in PLATFORMS and agent != "library"):
         raise ValueError("只允许本地已知环境打开个人资料库")
     account = identity()
     legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
-    db.execute("""CREATE TABLE IF NOT EXISTS workspace_owner(
+    if not readonly:
+        db.execute("""CREATE TABLE IF NOT EXISTS workspace_owner(
                   id INTEGER PRIMARY KEY CHECK(id=1), account TEXT NOT NULL, agent TEXT NOT NULL)""")
-    db.execute("CREATE TABLE IF NOT EXISTS shared_agents(agent TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE IF NOT EXISTS shared_agents(agent TEXT PRIMARY KEY)")
     row = db.execute("SELECT account,agent FROM workspace_owner WHERE id=1").fetchone()
     if not row:
+        if readonly:
+            raise ValueError("资料库缺少主端归属，请核实原始备份，勿另建新库")
         if legacy and agent not in ("codex", "library"):
             raise ValueError("旧版资料请先用原来的本地入口升级，由本人决定是否共享")
         db.execute("INSERT INTO workspace_owner VALUES(1,?,?)", (account, agent))
@@ -117,7 +120,7 @@ def dispatch_access(db, args, root):
             or Path(root).resolve() != db.root):
         raise ValueError("运行平台、环境或资料库不符")
     check_access(db, args.cmd)
-    if online_command(args):
+    if online_command(args) or (db.agent in OFFICE and args.cmd == "index-query"):
         require_online(db)
 
 

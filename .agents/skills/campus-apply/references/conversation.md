@@ -1,5 +1,9 @@
 # 用自然语言完成操作
 
+**办公端优先规则**　豆包工作与 WorkBuddy 仅支持本地离线，授权也不能解锁在线搜岗、招聘账号、附件上传、保存、提交或官网核验。不得用 GUI、MCP、替换平台或其他智能体规避。以下涉及在线业务的说明仅适用于获准的其他平台。运行位置不明只做虚构示例。接续用同一目录的 `brief`、`status`、`todos`、`grants`，不要重跑 demo 或直接查库。按 job_id 对应岗位，勿凭列表顺序编号。
+
+查询不初始化资料库。旧库请先停队列、核对主端和目录、备份完整库，经本人确认后由原主端运行 `maintain`。维护会升级并清理失效授权。查询中显示的授权记录不代表允许执行。库忙时等写入完成，不删除日志。首次使用请明确建档。
+
 以下命令供本地智能体执行，统一按[平台指南](platforms.md)添加平台和运行位置。用户只需要描述目标，在本机核对资料并做必要的授权决定。回答时先给结果和待处理事项，除非用户要求，不展开命令、JSON、内部记录或长摘要。
 
 ## 断点与对话
@@ -12,8 +16,8 @@
 ## 安装和首用
 
 1. 如果尚未安装，只在本人指定的解压目录里查找 `campus-apply/SKILL.md` 和同级 `scripts/setup_skill.py`。核对发布包校验值。用系统中的 `python`、`python3` 或 `py -3` 运行 Python 3.10 以上版本。当前项目已能发现该 Skill 就不要重复安装。
-2. 从 Skill 目录运行 `python -I -B -X utf8 scripts/setup_skill.py --platform ID --user`，或在用户仅希望本项目使用时以 `--project PATH` 代替 `--user`。Codex 用户级默认安装到 `~/.agents/skills`，明确设置了 `CODEX_HOME` 时改用该目录下的 `skills`。仅复制内置清单文件。默认不覆盖已有版本。本人要求升级时先停止旧队列并备份私有库，若原版 v0.2.2、v0.3.0、v0.3.1-alpha 或 v0.4.0-alpha 文件未经修改，可加 `--upgrade`，保留旧版代码在 `skills` 同级。明确只加载新版再打开数据目录。其他情况不覆盖。请用户选择保留旧版的独立项目，或本人先备份并移走已安装的旧 Skill。不要动数据目录。
-3. `doctor` 显示可选模块、已探测的浏览器和专用环境状态。离线演示、TXT、DOCX、筛选和台账使用标准库。加密、PDF、浏览器各需额外依赖。获准下载后运行 `python -B -X utf8 scripts/setup_skill.py --prepare` 创建每用户独立环境。已有 Chrome 或 Edge 可以直接使用。仅用户希望下载 Chromium 时才加 `--browser`。有本人信任的离线 wheel 目录可加 `--wheels PATH`。运行环境已就绪时用 `python -B -X utf8 scripts/setup_skill.py --platform ID --environment local --run doctor` 复查。
+2. 从 Skill 目录运行 `python -I -B -X utf8 scripts/setup_skill.py --platform ID --user`，或在用户仅希望本项目使用时以 `--project PATH` 代替 `--user`。Codex 用户级默认安装到 `~/.agents/skills`，明确设置了 `CODEX_HOME` 时改用该目录下的 `skills`。仅复制内置清单文件。默认不覆盖已有版本。本人要求升级时先停止旧队列并备份私有库，若原版 v0.2.2、v0.3.0、v0.3.1-alpha、v0.4.0-alpha 或 v0.4.1-alpha 文件未经修改，可加 `--upgrade`，保留旧版代码在 `skills` 同级。明确只加载新版再打开数据目录。其他情况不覆盖。请用户选择保留旧版的独立项目，或本人先备份并移走已安装的旧 Skill。不要动数据目录。
+3. `doctor` 按功能报告可用性。runtime_ready 仅表示专用环境标记。TXT、DOCX 和本地筛选无需准备。按本人需求和许可，在独立环境使用 `python -I -B -X utf8 scripts/setup_skill.py --platform ID --prepare --feature pdf`，加密则选 encryption。办公端必须加 `--wheels PATH` 指向可信离线目录。非办公端需要浏览器时单独选 browser。用 `--platform ID --environment local --run doctor` 复查。
 4. 除体验外才使用本人数据目录。`--home PATH` 放在子命令前，临时切换目录后不要误用另一账号的历史。遇到无法显示本地窗口、缺依赖或无写权限时说明是哪一步受限。可继续做离线、安全的部分。
 
 普通 `doctor` 只探测安装情况。用户需要验证浏览器时执行 `doctor --check-browser chrome`，也可选 `msedge` 或 `chromium`。仅在临时会话测试本地空白页。若 `browser_ready` 为假，先检查浏览器、依赖和系统用户环境。Windows 下勿用替换 USERPROFILE 的方式切换申请人，请改用 `--home`。

@@ -92,7 +92,7 @@ def candidates():
 
 
 @contextmanager
-def readonly(path):
+def readonly(path, *, factory=sqlite3.Connection):
     # A read-only SQLite connection can still create WAL sidecars. Require a
     # quiescent rollback journal, and never try recovery on a different ledger.
     for suffix in ("-wal", "-shm", "-journal"):
@@ -102,7 +102,7 @@ def readonly(path):
         header = file.read(20)
         if header[:16] != b"SQLite format 3\x00" or header[18:] != b"\x01\x01":
             raise ValueError(BLOCKED)
-    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=0.5)) as conn:
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=0.5, factory=factory)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.execute("PRAGMA trusted_schema=OFF")
         conn.execute("BEGIN")

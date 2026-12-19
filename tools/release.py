@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = ".agents/skills/campus-apply/"
-VERSION = "0.4.1-alpha"
+VERSION = "0.4.2-alpha"
 SKILL = """
 LICENSE SKILL.md agents/openai.yaml Install.cmd
 scripts/install_ui.py scripts/platforms040.py scripts/session040.py scripts/assistant040.py scripts/history041.py references/platforms.md
@@ -31,7 +31,7 @@ tests/test_jobs.py tests/test_resume.py tests/test_webforms.py tests/test_workfl
 tests/test_coordination.py tests/test_discovery.py tests/test_portals.py tests/test_vault.py
 tests/test_contract_scope.py tests/test_receipts.py tests/test_qualification.py tests/test_refresh.py
 tests/test_handoff.py tests/test_guard031.py tests/test_source031.py tests/test_receipts031.py tests/test_notice031.py
-tools/check_load.py tools/release.py tests/test_installer040.py tests/test_agents040.py tests/test_security041.py
+tools/check_load.py tools/release.py tests/test_installer040.py tests/test_agents040.py tests/test_security041.py tests/test_readonly042.py
 docs/doubao.md docs/workbuddy.md docs/developer-agents.md docs/compatibility.md docs/quickstart.md
 docs/release-notes.md
 """.split())
@@ -136,6 +136,10 @@ def contents_for(files, name):
         items.pop("agents/openai.yaml")
         items["assets/host.json"] = (json.dumps({"platform": host}) + "\n").encode()
         header, body = items["SKILL.md"].decode().split("\n---\n", 1)
+        header = ("---\nname: campus-apply\ndescription: 校招离线助手。支持本机建档、岗位导入、"
+                  "筛选、简历预演及只读接续。不支持联网和投递，授权也不能解锁。\nlicense: Apache-2.0")
+        body = body[body.index("## 豆包工作和 WorkBuddy 的独立规则"):
+                    body.index("## 通用端流程")].strip() + "\n"
         if host == "workbuddy":
             header += f"""
 display_name: AI 校招自动投递助手
@@ -147,9 +151,9 @@ examples_en: ["Run a fictional offline demo"]
 author: Campus Apply Contributors
 version: {VERSION}"""
         note = (f"当前智能体标识为 {host}。先确认终端位置，未知或云端仅用虚构示例。"
-                "使用本机前请先读 [平台说明](references/platforms.md)。"
+                "仅限离线，使用本机前请先读 [平台说明](references/platforms.md)。"
                 "此包用于技能导入，免运行安装器。禁止调用外部接口或使用 GUI 代为提交。")
-        items["SKILL.md"] = (header + "\n---\n\n" + note + "\n" + body).encode()
+        items["SKILL.md"] = (header + "\n---\n\n" + note + "\n\n" + body).encode()
     prefix = "" if name.endswith("-doubao") else "campus-apply/"
     if any(findings(data) for data in items.values()):
         raise ValueError("Generated package failed privacy check")
