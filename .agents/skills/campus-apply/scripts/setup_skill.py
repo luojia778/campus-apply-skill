@@ -21,7 +21,7 @@ if __name__ == "__main__":
 
 import platforms040 as adapters
 
-VERSION = "0.4.0-alpha"
+VERSION = "0.4.1-alpha"
 LEGACY_FILES = """
 LICENSE SKILL.md agents/openai.yaml
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
@@ -31,10 +31,11 @@ scripts/campus.py scripts/ledger.py scripts/workflow.py scripts/webforms.py scri
 scripts/discovery.py scripts/sourcing.py scripts/portals.py scripts/runner.py
 scripts/onboarding.py scripts/vault.py scripts/desktop.py scripts/setup_skill.py scripts/demo_report.py
 """.split()
-FILES = LEGACY_FILES + """
+V040_FILES = LEGACY_FILES + """
 scripts/platforms040.py scripts/install_ui.py scripts/session040.py scripts/assistant040.py
 references/platforms.md Install.cmd
 """.split()
+FILES = V040_FILES + ["scripts/history041.py"]
 OPTIONAL = ["cryptography>=43,<53", "playwright>=1.50,<2", "pypdf>=5,<8"]
 
 
@@ -112,6 +113,7 @@ ORIGINALS = {
     "d55020755b0a1ff7d7df4ba6cbf03e486705a39dea07b29b3eefdae5acdd5d3b": "0.2.2",
     "f0cbe762cd67eaa20bd564d36b4b2d857c93141334845db6468b05bdd0f81cff": "0.3.0",
     "69fa71b2b61f945a92a05ec3bb0a9e18fb0b6f28cbc945fd5fd4cd106864c7df": "0.3.1-alpha",
+    "044886a42c3da18e4ec3e0b5c094df628813e666285d6bccfd4ddcb34efe4c74": "0.4.0-alpha",
 }
 
 
@@ -201,7 +203,8 @@ def _inventory(path, fileset, installed, expected=None):
 
 
 def _previous(path, installed=None):
-    return _inventory(path, LEGACY_FILES, installed or path)
+    files = V040_FILES if (path/"scripts/session040.py").is_file() else LEGACY_FILES
+    return _inventory(path, files, installed or path)
 
 
 def _local(folder):
@@ -242,7 +245,7 @@ def install(folder, *, upgrade=False):
             return {"skill": "campus-apply", "installed": False, "current": True}
         version = _previous(target) if upgrade else None
         if not version:
-            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0、v0.3.1-alpha 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
+            raise ValueError("保留现有安装。仅原版 v0.2.2、v0.3.0、v0.3.1-alpha、v0.4.0-alpha 可升级。额外文件或无法复现的缓存请先核对，另选空项目安装")
         # Keep old code outside the skill discovery tree, on the same volume.
         backup = folder.parent/f"campus-apply-backup-v{version}"
         if backup.exists() or backup.is_symlink():

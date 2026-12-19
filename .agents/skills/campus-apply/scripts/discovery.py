@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import jobs
+import session040
 
 JINLI = "锦鲤求职"
 OFFER = "Offer派"
@@ -816,6 +817,7 @@ def collect_authorized(db, platform, *, adapter_id, fetch_page, filters=None,
     or permission for a restricted service is included here.
     """
     platform = _platform(platform)
+    session040.require_online(db, public=True)
     if (not callable(fetch_page) or not isinstance(adapter_id, str)
             or not re.fullmatch(r"[a-zA-Z0-9._-]{1,80}", adapter_id)
             or type(pages) is not int or not 1 <= pages <= 20):
@@ -848,6 +850,7 @@ def collect_authorized(db, platform, *, adapter_id, fetch_page, filters=None,
 
 def greenhouse(db, board, *, keyword="", city=""):
     """One anonymous public board GET. The local query never leaves this device."""
+    session040.require_online(db, public=True)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", board):
         raise ValueError("请使用已核对的公开招聘板名称，不接受链接、令牌或路径")
     raw = json.loads(jobs._read(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs"))
@@ -929,6 +932,7 @@ def search(db, platform, *, keyword="", city="", degree="", major="", graduation
     if platform == JINLI:
         return dict(jobs._stats(), platform=platform, pages=0, ids=[], entry=ENTRY[JINLI],
                     notes=["请使用公开索引，或将本人合法取得的岗位文件交给助手本地筛选"])
+    session040.require_online(db, public=True)
     with _browser(channel) as reader:
         reader.open(remote)
         return _scan(db, key, platform, reader, None, filters, pages, details, reset, checkpoint)

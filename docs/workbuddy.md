@@ -1,11 +1,11 @@
 # 用腾讯 WorkBuddy 办公版试用 Campus Apply
 
-[返回平台选择](../README.md) · v0.4.0-alpha · **C 级，本地包与离线验证**。本页适用于 **WorkBuddy 通用办公桌面端**。CodeBuddy、WorkBuddy Code 另行验收。尚无本技能在办公客户端内导入、执行或真实网申成功的证据。
+[返回平台选择](../README.md) · v0.4.1-alpha · **C 级，本地包与离线验证**。本页适用于 **WorkBuddy 通用办公桌面端**。CodeBuddy、WorkBuddy Code 另行验收。尚无本技能在办公客户端内导入、执行或真实网申成功的证据。
 
 ## 选择正确的包
 
 1. 在 [WorkBuddy 官网](https://www.workbuddy.cn/)下载桌面端。[Windows 安装指南](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Installation-Win-Guide)要求 Windows 10 起、x64。用自己的账号登录，核对[积分规则](https://www.codebuddy.cn/docs/workbuddy/Credits)。对话会消耗积分。单独运行本项目的离线示例需要 Python 3.10+，不需要 ChatGPT、模型接口密钥或其他智能体。
-2. 核对 `campus-apply-workbuddy-v0.4.0-alpha.zip` 的 SHA-256。这个包在 `campus-apply/SKILL.md` 中补充了腾讯规定的双语显示字段、作者和版本。脚本、虚构数据及参考文档与通用包共用。**本包用于个人试用，未经技能市场审核。**
+2. 核对 `campus-apply-workbuddy-v0.4.1-alpha.zip` 的 SHA-256。这个包在 `campus-apply/SKILL.md` 中补充了腾讯规定的双语显示字段、作者和版本。脚本、虚构数据及参考文档与通用包共用。**本包用于个人试用，未经技能市场审核。**
 3. 根据[官方技能说明](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)，在客户端左侧选择 **专家·技能·连接器 → 技能 → 添加技能 → 上传技能**，选择该 ZIP。在「已安装」里确认 `campus-apply` 已启用。平台的「创建技能」会另行生成内容；通过对话安装市场技能也无法指定这份本地包。
 4. 新建任务，选择 **这台电脑**，保留[默认权限与安全沙箱](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Permission-Modes)，只打开为本次体验准备的空工作区。通过输入区的技能菜单指定本技能，然后说下面这句话。
 
@@ -37,9 +37,18 @@ python -I -B -X utf8 scripts/campus.py --platform workbuddy --environment local 
 
 先撤销待执行授权，结束自己的前台任务，单独备份数据与旧版纯代码包。在「已安装」关闭旧版并结束旧会话。若需要卸载，核对指定技能后选择「… → 卸载」，再上传核验过的新包。新开会话试跑示例。回退只用已保留的兼容旧包和匹配的数据备份副本。若之前没有办公版包，请退回原平台。技能开关、卸载和投递授权是三件独立的事。
 
+## 用两个新任务验证本机接续
+
+先准备一个独立空目录。不要把这个目录放在技能文件夹内。选择在本地电脑执行，禁止联网搜岗、登录和授权。仅在确认允许本地脚本后向客户端发出以下请求。
+
+1. “使用 Campus Apply 实际运行 doctor 和 demo。接着只用内置 profile.json 和 jobs.json，在我指定的空目录确认虚构档案，导入岗位两次、筛选并保存离线预演。报告执行结果和重复数。”
+2. 另开任务，重新选择技能和刚才的目录。“只查看上次的进度、待办、授权和申请数量。不要重新建档或运行 demo。”
+
+应有 3 条重复、3 个唯一岗位，预演、筛除、待核各 1，授权与申请均为 0。找不到旧库时先核对本地执行位置、平台和目录。若只能使用云端，停在临时示例。结束后仅移除本次测试任务、测试技能和虚构数据。
+
 ## 证据与缺口 · 2026-12-19
 
-- [官方历史版本](https://www.codebuddy.cn/docs/workbuddy/Download-History)列出的 Windows x64 用户安装包 **5.13.2** 已下载，核对版本和数字签名有效。本机未发现已安装客户端，未在日常系统运行安装程序，缺独立桌面系统及测试账号。未扫码、付费或绑定通讯工具。
+- [官方历史版本](https://www.codebuddy.cn/docs/workbuddy/Download-History)列出的 Windows x64 用户安装包 **5.13.2** 已下载，核对版本和数字签名有效。本机未发现已安装客户端，未在日常系统运行安装程序，缺独立 Windows 测试环境，无法可靠控制启动项、外部浏览器登录和卸载残留。未扫码、付费或绑定通讯工具。
 - [开放平台技能结构](https://open.workbuddy.cn/docs/skill)约定 YAML 字段、参考文档与 Bash 脚本，可含 Python。此处按其组织文件，个人导入界面能否接受 ZIP 和加载全部资源仍待实测。未核实普通办公模式能否直接安装文件夹或 GitHub 仓库。没有假定 Windows PowerShell 或 Python 一定可用。
 - [项目级目录](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project)和[用户级兼容设置](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Setting)提及 **代码开发场景** 读取 `.codebuddy/skills/` 和用户 `~/.codebuddy/` 下的技能配置。办公版不自动写这些共享目录。不要把另一客户端的发现结果当作办公端已安装。
 - 本地通过 `workbuddy` 平台参数和上述中文示例调用了独立程序，验证了三种岗位结果。桌面端的自定义技能、终端、数据库、电脑操作、浏览器、自然语言建档、模拟填写、任务协作、进度接续与 MCP 仍未做宿主内验收。

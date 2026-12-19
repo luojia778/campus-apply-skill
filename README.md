@@ -2,9 +2,13 @@
 
 **中文**　·　[English](README_EN.md)　·　[安装](#安装)　·　[验证范围](docs/verification.md)　·　[隐私](.agents/skills/campus-apply/references/privacy.md)　·　[Apache-2.0](LICENSE)
 
-把一份经过自己核对的简历用于多次校招申请。用自然语言告诉本地助手 想找什么岗位，助手可以整理线索、检查资格、按字数调整经历、预演表单并跟踪官网回执。
+把一份经过自己核对的简历用于多次校招申请。用自然语言告诉本地助手想找什么岗位，助手可以整理线索、检查资格、按字数调整经历、预演表单并跟踪官网回执。
 
-**v0.4.0-alpha 多智能体本地候选版**　默认离线预演。真实投递需要本人逐岗授权和最后确认。可以用真实公开列表查找线索。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
+**v0.4.1-alpha 多智能体本地候选版**　默认离线预演。真实投递需要本人逐岗授权和最后确认。可以用真实公开列表查找线索。账号写入和申请仅经过虚构数据与隔离页面验证。[查看修复和验收记录](docs/verification.md)
+
+**升级提醒**　请先备份并使用原来的资料库。若另一已知库中有申请、待核结果或未完成授权，先回原库核对。不要新建空库或删除标记来重试。办公端仅限离线，不会通过核心接口授权或操作招聘账号。
+
+参考文件中的命令简写需按实际平台补齐参数。以本机 Codex 为例，查看进度用 `python -I -B -X utf8 scripts/campus.py --platform codex --environment local status`。其他平台请按[平台说明](.agents/skills/campus-apply/references/platforms.md)选择。
 
 ## 先选你在用的智能体
 
@@ -12,9 +16,9 @@
 
 | 平台 | 下载后怎么做 | 当前验证 |
 | --- | --- | --- |
-| [豆包工作](docs/doubao.md) | 解压豆包专用包，上传入口文件所在文件夹 | C，包内离线流程通过，尚未在客户端导入 |
+| [豆包工作](docs/doubao.md) | 解压豆包专用包，上传入口文件所在文件夹 | C，包内离线流程通过，客户端完整验收待确认 |
 | [WorkBuddy 办公](docs/workbuddy.md) | 通过技能管理上传 WorkBuddy 专用包 | C，已核对双语入口，客户端导入待验 |
-| [Codex](docs/alpha.md) | 通用包，选择项目或个人安装 | B，CLI 识别与两次独立会话接续 |
+| [Codex](docs/alpha.md) | 通用包，选择项目或个人安装 | B，CLI 在项目级和用户级识别 |
 | [Qoder CN](docs/developer-agents.md#qoder) | 通用包，选择 Qoder CN | B，CLI 三种目录识别 |
 | [TRAE 中国版 SOLO](docs/developer-agents.md#trae) | 通用包，选择 TRAE，进入 SOLO | C，目录及独立程序 |
 | [CodeBuddy Code](docs/developer-agents.md#codebuddy) | 通用包，选择编程端 | C，新会话需登录 |
@@ -41,16 +45,16 @@
 | 算法研究 | 已筛除 | 最低学历为硕士，示例资料为本科 |
 | 产品分析 | 待核实 | 公告摘要缺少完整硬门槛 |
 
-**实际投递为 0。** 可直接打开随包提供的 `campus-apply-demo-v0.4.0-alpha.html`，也可以让助手在本机重新生成。示例使用临时库，体验结束后个人台账不会多出三条申请。
+**实际投递为 0。** 可直接打开随包提供的 `campus-apply-demo-v0.4.1-alpha.html`，也可以让助手在本机重新生成。示例使用临时库，体验结束后个人台账不会多出三条申请。
 
 ## 安装
 
 以下为 Codex 示例，其他平台请从上方选择对应入口。
-从旧版升级时，先结束自己的旧版前台队列并备份私有数据。默认不会覆盖不同版本。可让 Codex 在新版解压目录用 `python scripts/setup_skill.py --user --upgrade` 升级未经修改的 v0.2.2、v0.3.0 或 v0.3.1-alpha，旧代码保留在 `skills` 同级的 `campus-apply-backup-v<version>`。项目安装将 `--user` 换为 `--project PATH`。仅接受能从原始脚本逐字节重建的当前 Python 缓存。有个人修改、其他额外文件或其他版本时另选空项目。确认只加载新版后再打开原数据目录，首次打开会撤销旧授权。历史回执和已登记记录仍然保留。
+从旧版升级时，先结束自己的旧版前台队列并备份私有数据。默认不会覆盖不同版本。可让 Codex 在新版解压目录用 `python scripts/setup_skill.py --user --upgrade` 升级未经修改的 v0.2.2、v0.3.0、v0.3.1-alpha 或 v0.4.0-alpha，旧代码保留在 `skills` 同级的 `campus-apply-backup-v<version>`。项目安装将 `--user` 换为 `--project PATH`。仅接受能从原始脚本逐字节重建的当前 Python 缓存。有个人修改、其他额外文件或其他版本时另选空项目。确认只加载新版后再打开原数据目录，首次打开会撤销旧授权。历史回执和已登记记录仍然保留。
 
 需要支持 Skills 的 Codex 和本机 Python 3.10 或更高版本。基础离线流程只用 Python 标准库。无需配置独立 API Key、邮箱、代理或私人程序。
 
-1. 选择 `campus-apply-v0.4.0-alpha.zip`，核对 `SHA256SUMS-v0.4.0-alpha.txt` 并解压。完整源码包 `campus-apply-skill-v0.4.0-alpha.zip` 另含测试和开发说明。
+1. 选择 `campus-apply-v0.4.1-alpha.zip`，核对 `SHA256SUMS-v0.4.1-alpha.txt` 并解压。完整源码包 `campus-apply-skill-v0.4.1-alpha.zip` 另含测试和开发说明。
 2. 在 Codex 打开解压位置，直接说“请检查本地校招助手安装包的校验值和内容，把 campus-apply 安装到我当前的项目。检查依赖，先做离线演示，不要联网”。如果校验清单在其他位置，请一并指明。
 3. 新开会话，输入 `$campus-apply` 加需求。未出现时重新打开项目或重启 Codex。完整源码已内置项目级 Skill，打开该目录即可按需加载。
 

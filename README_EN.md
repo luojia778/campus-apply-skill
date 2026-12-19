@@ -4,15 +4,19 @@
 
 An Agent Skill for graduate recruitment in China. Describe the roles you want in plain language. Campus Apply organizes job leads, checks eligibility, prepares a résumé from verified facts, previews forms and reconciles application receipts.
 
-**v0.4.0-alpha is a local multi-agent candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+**v0.4.1-alpha is a local multi-agent candidate for offline evaluation.** Offline previews are the default. Each write requires personal approval and final confirmation. A public job board was queried anonymously. All writes used synthetic pages and fictional profiles. Signed-in production writes remain unverified. [Verification record in Chinese](docs/verification.md)
+
+**Upgrading** — Back up your existing journal and use it first. A conflicting or unreadable known journal blocks live enrollment. Check unresolved applications in the original workspace. Keep the protection markers. Other devices, unregistered legacy paths and manual applications still require your review. Both office packages enforce offline use in the core workflow.
+
+For abbreviated commands in the reference files, add the actual host and environment before the subcommand. For local Codex, use `python -I -B -X utf8 scripts/campus.py --platform codex --environment local status`. Never substitute a different host.
 
 ## Pick your assistant
 
 | Host | Install | Evidence |
 | --- | --- | --- |
-| [Doubao Work](docs/doubao.md) | Extract the doubao ZIP and import the folder containing SKILL.md | C, desktop import pending |
+| [Doubao Work](docs/doubao.md) | Extract the doubao ZIP and import the folder containing SKILL.md | C, full client verification pending |
 | [WorkBuddy Office](docs/workbuddy.md) | Upload the workbuddy ZIP in Skills | C, bilingual metadata and offline checks |
-| [Codex](docs/alpha.md) | Universal package | B, CLI discovery and two path-directed sessions |
+| [Codex](docs/alpha.md) | Universal package | B, project and user CLI discovery |
 | [Qoder CN](docs/developer-agents.md#qoder) | Universal package | B, three CLI discovery paths |
 | [TRAE CN SOLO](docs/developer-agents.md#trae) | Universal package, SOLO mode | C, filesystem layout |
 | [CodeBuddy Code](docs/developer-agents.md#codebuddy) | Universal package | C, sign-in required to create a session |
@@ -33,7 +37,7 @@ The `brief` command returns a short handoff without reading résumé contents. L
 
 > Use $campus-apply to run the offline demo and give me a local interactive report. Do not sign in or create my profile.
 
-The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.4.0-alpha.html` from the distribution or ask Codex to generate a new report.
+The demo runs three fictional jobs through the actual screening and preview code. Select a role to see the reason, then expand the six-field form preview. Open `campus-apply-demo-v0.4.1-alpha.html` from the distribution or ask Codex to generate a new report.
 
 | Job | Outcome | Reason |
 | --- | --- | --- |
@@ -46,11 +50,11 @@ The demo runs three fictional jobs through the actual screening and preview code
 ## Installation
 
 The following example targets Codex. Select your host above for platform-specific instructions.
-For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2, v0.3.0 or v0.3.1-alpha install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
+For upgrades, stop the old foreground queue and back up the private data directory. From the new extracted package, `python scripts/setup_skill.py --user --upgrade` accepts only an unmodified v0.2.2, v0.3.0, v0.3.1-alpha or v0.4.0-alpha install. It retains the previous copy in `campus-apply-backup-v<version>` beside `skills`. For project installs replace `--user` with `--project PATH`. Only reproducible Python caches are accepted. Use an empty project for other versions and local edits. Load only the new version before reopening the journal. The first open clears old grants and preserves application evidence.
 
 Use a Skills-enabled Codex installation and Python 3.10 or later. The offline core uses the Python standard library. No personal developer account, separate API key, mailbox connection or custom network setup is required.
 
-1. Verify `campus-apply-v0.4.0-alpha.zip` against `SHA256SUMS-v0.4.0-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.4.0-alpha.zip` source package instead.
+1. Verify `campus-apply-v0.4.1-alpha.zip` against `SHA256SUMS-v0.4.1-alpha.txt` and extract it. Developers can choose the complete `campus-apply-skill-v0.4.1-alpha.zip` source package instead.
 2. Open the folder in Codex and say “Check the archive and its checksum, install campus-apply into my current project, check dependencies and run the demo offline.” Point out the checksum file if it is stored separately. The full source tree also contains a ready-to-discover project skill.
 3. Start a new conversation with `$campus-apply` followed by your request. If the skill is missing, reopen the project or restart Codex.
 

@@ -12,10 +12,10 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = ".agents/skills/campus-apply/"
-VERSION = "0.4.0-alpha"
+VERSION = "0.4.1-alpha"
 SKILL = """
 LICENSE SKILL.md agents/openai.yaml Install.cmd
-scripts/install_ui.py scripts/platforms040.py scripts/session040.py scripts/assistant040.py references/platforms.md
+scripts/install_ui.py scripts/platforms040.py scripts/session040.py scripts/assistant040.py scripts/history041.py references/platforms.md
 assets/blank.json assets/profile.json assets/jobs.json assets/form.json
 references/profile.md references/jobs.md references/webforms.md references/operations.md
 references/conversation.md references/privacy.md
@@ -31,7 +31,7 @@ tests/test_jobs.py tests/test_resume.py tests/test_webforms.py tests/test_workfl
 tests/test_coordination.py tests/test_discovery.py tests/test_portals.py tests/test_vault.py
 tests/test_contract_scope.py tests/test_receipts.py tests/test_qualification.py tests/test_refresh.py
 tests/test_handoff.py tests/test_guard031.py tests/test_source031.py tests/test_receipts031.py tests/test_notice031.py
-tools/check_load.py tools/release.py tests/test_installer040.py tests/test_agents040.py
+tools/check_load.py tools/release.py tests/test_installer040.py tests/test_agents040.py tests/test_security041.py
 docs/doubao.md docs/workbuddy.md docs/developer-agents.md docs/compatibility.md docs/quickstart.md
 docs/release-notes.md
 """.split())

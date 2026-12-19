@@ -6,6 +6,7 @@ import unicodedata
 from urllib.parse import parse_qsl, urlsplit
 
 import jobs
+import session040
 import ledger as store
 
 
@@ -91,6 +92,7 @@ def _public(host):
 
 def read_public(url, channel="chromium"):
     """One anonymous visit. No form entry, login, clicking or POSTs, even to load data."""
+    session040.check_online("library", "local")
     import asyncio
     return asyncio.run(_read_page(url, channel))
 
@@ -379,6 +381,8 @@ def inspect_text(db, jid, url, text, source, facts=None):
 
 def examine(db, jid, url, *, online=False, path=None, channel="chromium", facts=None, review=None,
             save_notice=None):
+    if online or path is None:
+        session040.require_online(db, public=True)
     _check((path is None) == online, "指定 --online 或 --text 本地公告，二选一")
     employer_url(url)
     if path is not None:

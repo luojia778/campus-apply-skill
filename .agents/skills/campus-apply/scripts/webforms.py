@@ -10,6 +10,7 @@ import re
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import resume
+import session040
 
 
 _LABELS = {
@@ -875,6 +876,7 @@ class _Policy:
 @contextmanager
 def _browser(url, user_dir, channel, login_action=None):
     _require(channel in ("chromium", "msedge", "chrome"), "不支持该浏览器")
+    session040.browser_access(user_dir)
     policy = _Policy(url, login_action)
     folder = Path(user_dir) / sha256((policy.host + ":" + channel).encode()).hexdigest()
     marker = folder / ".campus-apply"
@@ -904,6 +906,7 @@ def _browser(url, user_dir, channel, login_action=None):
 
 def login(url, user_dir, channel="chromium", *, action):
     """For the user to sign in manually. No credential reads or mailbox access."""
+    session040.browser_access(user_dir)
     _require(_origin(url) == _origin(action), "登录接口必须与登录页同源")
     with _browser(url, user_dir, channel, login_action=action) as (ctx, _):
         page = ctx.new_page()
@@ -913,6 +916,7 @@ def login(url, user_dir, channel="chromium", *, action):
 
 def manual_login(url, user_dir, channel="chromium"):
     """No password capture. Only conventional same-origin authentication routes."""
+    session040.browser_access(user_dir)
     with _browser(url, user_dir, channel) as (ctx, policy):
         policy.manual = True
         policy.restrict([url], discover=True)

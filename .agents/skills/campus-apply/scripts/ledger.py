@@ -12,10 +12,11 @@ import jobs
 import resume
 import vault
 import session040
+import history041
 
 BASE = Path(__file__).resolve().parents[1]
 ASSETS = BASE / "assets"
-VERSION = "0.4.0-alpha"
+VERSION = "0.4.1-alpha"
 
 
 def pack(value):
@@ -208,8 +209,13 @@ def connect(root, ask=None, *, agent="library", environment="local"):
                               AND job_id NOT IN (SELECT job_id FROM applications)""")
             if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(400)").rowcount:
                 db.execute("DELETE FROM grants")
+            if db.execute("INSERT OR IGNORE INTO journal_upgrades VALUES(401)").rowcount:
+                db.execute("DELETE FROM grants")
+            if db.owner in session040.OFFICE:
+                db.execute("DELETE FROM grants")
             db.execute("""DELETE FROM grants WHERE job_id NOT IN (SELECT job_id FROM grant_scopes)
                           OR job_id NOT IN (SELECT job_id FROM grant_context)""")
+        history041.remember(db)
     except BaseException:
         db.close()
         raise

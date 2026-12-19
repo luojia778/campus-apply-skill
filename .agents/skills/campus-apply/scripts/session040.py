@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from platforms040 import PLATFORMS, installed_host
+import history041
 
 SHARED = {"brief", "jobs", "status", "screen", "import-jobs", "ask"}
 BASE = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ def identity():
     return fingerprint(sys.platform, user, os.path.normcase(str(Path.home().resolve())))
 
 
-def select(args):
+def package_host():
     inferred = installed_host(BASE)
     descriptor = BASE/"assets"/"host.json"
     if descriptor.is_file():
@@ -29,19 +30,40 @@ def select(args):
         if declared not in {"doubao", "workbuddy"} or (inferred and inferred != declared):
             raise ValueError("平台包与安装目录不一致")
         inferred = declared
+    return inferred
+
+
+OFFICE = frozenset({"doubao", "workbuddy"})
+ACCOUNT = frozenset({"login", "inspect", "authorize", "submit", "save-center", "verify", "greenhouse"})
+
+
+def check_online(agent, environment):
+    if environment != "local":
+        raise ValueError("云端或未知环境不能联网或使用招聘账号")
+    if agent in OFFICE or package_host() in OFFICE:
+        raise ValueError("办公端适配限本地离线操作，请从获准保存的岗位结果开始")
+
+
+def online_command(args):
+    return args.cmd in ACCOUNT or any(getattr(args, flag, False) for flag in
+                                      ("live", "online", "check_receipts", "remote_filters"))
+
+
+def select(args):
+    inferred = package_host()
     if inferred and args.agent_platform and inferred != args.agent_platform:
         raise ValueError("平台与技能目录冲突，请从正确的安装位置运行")
     agent = args.agent_platform or inferred or "codex"
-    default = "local" if not (args.agent_platform or inferred) else "unknown"
+    # The legacy local CLI supplied an explicit data directory for offline operations.
+    default = ("local" if args.home and not (args.agent_platform or inferred or online_command(args))
+               else "unknown")
     environment = args.environment or default
     if environment != "local":
         if args.cmd not in {"demo", "ask", "doctor"} or any(
                 getattr(args, key, None) for key in ("check_browser", "export", "html")):
             raise ValueError("云端或未知环境仅可运行示例和基本检查，请在本人电脑继续")
-    restricted = {"login", "inspect", "authorize", "submit", "save-center", "verify", "greenhouse"}
-    if agent in ("doubao", "workbuddy") and (
-            args.cmd in restricted or getattr(args, "live", False) or getattr(args, "online", False)):
-        raise ValueError("办公端适配限本地离线操作，请从获准保存的岗位结果开始")
+    if online_command(args):
+        check_online(agent, environment)
     return agent, environment
 
 
@@ -73,13 +95,15 @@ def attach(db, root, agent, environment):
         if row[0] != account:
             raise ValueError("资料库属于其他系统用户，请切换到自己的本机目录")
         owner = row[1]
-    db.agent, db.owner = agent, owner
+    db.agent, db.owner, db.environment = agent, owner, environment
     db.root = Path(root).resolve()
     db.binding = fingerprint(account, agent, environment, str(BASE), str(db.root), sys.executable)
     check_access(db)
 
 
 def check_access(db, command=None):
+    if db.environment != "local":
+        raise ValueError("需要本地工作环境")
     if db.agent != db.owner:
         if not db.execute("SELECT 1 FROM shared_agents WHERE agent=?", (db.agent,)).fetchone():
             raise ValueError("此资料库未向当前平台开放，请由主端本人在本地确认共享")
@@ -87,8 +111,41 @@ def check_access(db, command=None):
             raise ValueError("共享端仅可查看摘要、导入公开岗位和筛选。请在主端操作")
 
 
+def dispatch_access(db, args, root):
+    if (args.agent_platform and args.agent_platform != db.agent
+            or args.environment and args.environment != db.environment
+            or Path(root).resolve() != db.root):
+        raise ValueError("运行平台、环境或资料库不符")
+    check_access(db, args.cmd)
+    if online_command(args):
+        require_online(db)
+
+
+def require_online(db, *, public=False):
+    # Standalone public-feed parsers also support a plain, non-journal SQLite connection.
+    if public and not hasattr(db, "agent"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_owner'").fetchone():
+            raise ValueError("需要使用有平台归属的连接")
+        return check_online("library", "local")
+    require_owner(db)
+    check_online(db.agent, db.environment)
+    if db.binding != fingerprint(identity(), db.agent, db.environment, str(BASE), str(db.root), sys.executable):
+        raise ValueError("执行环境变化，不能复用旧连接")
+
+
+def browser_access(user_dir):
+    # Direct browser entry points may be called without a workflow object.
+    check_online("library", "local")
+    if user_dir is not None:
+        directory = Path(user_dir).resolve()
+        if directory.name == "browser":
+            owner = history041.browser_owner(directory.parent)
+            if owner is not None:
+                check_online(owner, "local")
+
+
 def require_owner(db):
-    if db.owner != db.agent:
+    if db.environment != "local" or db.owner != db.agent:
         raise ValueError("仅本地主端可操作账号和授权")
 
 
@@ -114,9 +171,10 @@ def change_share(db, target, remove, ui):
 
 def pin_live_home(db, *, create=False):
     """Only one live journal per local CLI user's home, even across installations."""
-    require_owner(db)
+    require_online(db)
     if db.agent == "library":
         return  # Embedded callers have a separate journal and cannot use CLI grants.
+    history041.verify_other_journals(db)
     marker = Path.home()/".campus-apply-live-v1"
     expected = fingerprint(identity(), os.path.normcase(str(db.root)), db.owner).encode("ascii")
     if create:

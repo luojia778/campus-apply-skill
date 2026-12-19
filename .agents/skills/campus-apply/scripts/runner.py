@@ -6,6 +6,7 @@ import discovery
 import jobs
 import ledger as store
 import workflow
+import session040
 
 
 def _record(db, identity, operation, delay, *, force=False):
@@ -44,6 +45,7 @@ def pending(db):
 
 def reconcile(db, root, *, delay=1800, force=False):
     """No submission fallback, including when a read fails or the portal is unavailable."""
+    session040.require_online(db)
     results = []
     for jid, key, action in pending(db):
         if store.stopping(db):
@@ -55,7 +57,14 @@ def reconcile(db, root, *, delay=1800, force=False):
     return results
 
 
+def _scope(db, sources, live=False, receipts=False):
+    if live or receipts or any(("url" in s["feed"] if "feed" in s else not s.get("saved_pages"))
+                               for s in sources):
+        session040.require_online(db)
+
+
 def call_source(db, source):
+    _scope(db, [source])
     # Source objects are constructed from specific CLI flags, never from job descriptions.
     with db:
         if "feed" in source:
@@ -71,6 +80,7 @@ def _acquire(db, root, source):
 def cycle(db, root, sources=(), *, check_receipts=False, live=False, ui=None,
           delay=1800, force=False, preview=True):
     """Check pending receipts before new work. Each source and job fails independently."""
+    _scope(db, sources, live, check_receipts)
     result = {"checks": [], "sources": [], "previews": [], "applications": []}
     if check_receipts:
         result["checks"] = reconcile(db, root, delay=delay, force=force)
@@ -97,6 +107,7 @@ def _signal(db):
 
 def watch(db, root, sources=(), *, interval=30, delay=1800, check_receipts=False,
           live=False, ui=None, cycles=0, force=False):
+    _scope(db, sources, live, check_receipts)
     workflow.check(10 <= interval <= 3600 and 300 <= delay <= 86400 and cycles >= 0,
                    "轮询间隔为 10–3600 秒，来源或回执检查间隔为 300–86400 秒")
     store.current(db)

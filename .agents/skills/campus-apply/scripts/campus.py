@@ -311,7 +311,7 @@ def _profile(a, db, root, ui):
 
 
 def dispatch(a, root, db, ui=None):
-    session040.check_access(db, a.cmd)
+    session040.dispatch_access(db, a, root)
     if a.cmd in ("share", "unshare"):
         return session040.change_share(db, a.target, a.cmd == "unshare", ui)
     if a.cmd == "ask":

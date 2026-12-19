@@ -11,6 +11,7 @@ import ledger as store
 import resume
 import sourcing
 import session040
+import history041
 import vault
 import webforms
 
@@ -43,7 +44,8 @@ def center_key(data):
 
 def inspect_site(db, root, jid, limit=500, **options):
     """Read a signed-in site only after the user chose the URL and online mode."""
-    session040.require_owner(db)
+    session040.require_online(db)
+    check(root.resolve() == db.root, "资料库与浏览器目录不匹配")
     job = jobs.get(db, jid)
     check(not one(db, jid) and not center_pending(db, jid), "已有记录，只可核验")
     revision, profile = store.current(db)
@@ -225,7 +227,7 @@ def preview(db, jid, form=None, limit=500, incremental=False):
 def run(db, root, live=False, ui=None, *, automatic=False, retry_only=False):
     results = []
     if live:
-        session040.require_owner(db)
+        session040.require_online(db)
         ids = [r[0] for r in db.execute("""SELECT job_id FROM grants JOIN grant_scopes USING(job_id)
                                           JOIN grant_context USING(job_id)
                                           WHERE binding=? AND scope='apply' AND claimed=0 AND expires>?
@@ -305,6 +307,7 @@ def check_notice(job):
 
 
 def ready(db, jid, key, action="apply"):
+    session040.require_online(db)
     check(not db.execute("SELECT 1 FROM onboarding").fetchone(),
           "有待确认的资料修改，请先核对再生成新的预演")
     check(not one(db, jid), "Protected application. Never retry. Verify the receipt instead.")
@@ -352,9 +355,11 @@ def ready(db, jid, key, action="apply"):
 
 
 def authorize(db, jid, key, minutes, *, action="apply", ui=None):
-    session040.require_owner(db)
+    session040.require_online(db)
     check(1 <= minutes <= 60, "Grant lifetime must be 1–60 minutes")
     data = ready(db, jid, key, action)
+    if db.agent != "library":
+        history041.verify_other_journals(db)
     checkpoint = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
     if ui is None:
         check(sys.stdin.isatty() and sys.stdout.isatty(), "A local interactive terminal is required")
@@ -394,7 +399,7 @@ def permissions(db):
 
 
 def permission(db, jid, nonce=None, action="apply"):
-    session040.require_owner(db)
+    session040.require_online(db)
     grant = db.execute("""SELECT * FROM grants JOIN grant_scopes USING(job_id)
                           JOIN grant_context USING(job_id)
                           WHERE job_id=? AND scope=? AND binding=?""", (jid, action, db.binding)).fetchone()
@@ -408,6 +413,7 @@ def permission(db, jid, nonce=None, action="apply"):
 
 
 def record(db, jid, response, action="apply"):
+    session040.require_online(db)
     center = action == "center"
     pending = center_pending(db, jid) if center else one(db, jid)
     not_yet = "center_verify_only" if center else "verify_only"
@@ -438,7 +444,7 @@ def record(db, jid, response, action="apply"):
 
 
 def submit(db, root, jid, *, action="apply", ui=None):
-    session040.require_owner(db)
+    session040.require_online(db)
     check(root.resolve() == db.root, "资料库与浏览器目录不匹配")
     # Unlock outside the transaction. A password prompt must not block revocation.
     store.current(db)
@@ -490,7 +496,7 @@ def submit(db, root, jid, *, action="apply", ui=None):
 
 
 def verify(db, root, jid, *, action="apply"):
-    session040.require_owner(db)
+    session040.require_online(db)
     check(root.resolve() == db.root, "资料库与浏览器目录不匹配")
     center = action == "center"
     app = center_pending(db, jid) if center else one(db, jid)
@@ -514,5 +520,6 @@ def protect(db, jid):
         db.execute("INSERT INTO external_scope SELECT ?,max(revision),? FROM profiles",
                    (jid, store.pack({k: item.get(k) for k in ("job_code", "title", "city")})))
         db.execute("DELETE FROM grants WHERE job_id=?", (jid,))
+        history041.remember(db)
         store.mark(db, jid, "external", "本人声明已投，不自动重投")
     return {"job_id": jid, "state": "external"}

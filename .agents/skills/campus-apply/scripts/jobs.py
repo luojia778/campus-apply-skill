@@ -4,6 +4,7 @@ Functions share the caller's SQLite transaction. Only search with an explicit
 HTTPS source does network I/O. Neither listing text nor its URLs grant consent.
 """
 import hashlib
+import session040
 import ipaddress
 import json
 import re
@@ -840,13 +841,14 @@ class _DirectOnly(HTTPRedirectHandler):
 
 
 def _read(url):
+    session040.check_online("library", "local")
     host = _url(url).hostname
     if _platform(host) == "锦鲤求职":
         raise ValueError("该来源仅支持本人合法取得的数据文件或公开索引")
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError("仅允许公开网络源")
-    request = Request(url, headers={"User-Agent": "CampusApply/0.4.0-alpha (public job search)"})
+    request = Request(url, headers={"User-Agent": "CampusApply/0.4.1-alpha (public job search)"})
     with build_opener(_DirectOnly()).open(request, timeout=12) as response:
         payload = response.read(2_000_001)
         if len(payload) > 2_000_000:
@@ -950,6 +952,7 @@ def search(db, source, pages=1, *, checkpoint=None):
     if "pages" in source and not isinstance(source["pages"], list):
         raise ValueError("pages 必须为数组")
     if "url" in source:
+        session040.require_online(db, public=True)
         if not isinstance(source["url"], str):
             raise ValueError("url 必须为字符串")
         host = _url(source["url"].replace("{page}", "1")).hostname
