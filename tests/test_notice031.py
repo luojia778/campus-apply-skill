@@ -24,6 +24,11 @@ class Notices(unittest.TestCase):
         result = jobs.screen(self.person, item)
         self.assertEqual(result["status"], expected, (text, result))
 
+    def test_education_form_completeness_is_separate_from_qualification(self):
+        self.assertFalse(jobs.notice_checks(self.job, "须完整填写教育背景"))
+        self.assertTrue(jobs.notice_checks(self.job, "须完整填写教育背景并持有会计资格证"))
+        self.assertTrue(jobs.notice_checks(self.job, "必须完整填写教育经历，须能常驻海外"))
+
     def test_unverified_conditions_and_explicit_mismatch(self):
         for clause in ("须为中共党员", "限计算机类专业", "专业须为计算机科学与技术", "30岁以下",
                        "具备两年以上相关工作经验", "必须持有驾驶证", "三个月以上实习经历",
@@ -48,6 +53,13 @@ class Notices(unittest.TestCase):
         self.assertEqual(jobs.screen(self.person, item)["status"], "eligible")
         opted_out = dict(self.person, preferences={"exclude": ["线下笔试"]})
         self.assertEqual(jobs.screen(opted_out, item)["status"], "rejected")
+
+    def test_prior_listing_cannot_mask_closure_on_a_later_refresh(self):
+        previous = dict(self.job, url="https://example.org/old-lead", jd="报名通道关闭")
+        previous.pop("open")
+        previous.pop("requirements")
+        old = dict(self.job, source_history=[previous])
+        self.assertFalse(jobs._previous_lead(old, previous))
 
     def test_explicit_and_ambiguous_closures(self):
         for clause in ("报名通道关闭", "招聘名额已满", "岗位已关闭", "已停止接受申请",

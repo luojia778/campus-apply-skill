@@ -183,7 +183,7 @@ def _previous_lead(old, job):
     # and structured hard conditions always require another check.
     return (job["url"] != old["url"] and job in old.get("source_history", [])
             and not any(k in job for k in ("open", "deadline", "requirements"))
-            and not re.search(r"已关闭|已截止|已结束|已下线|停止招聘", job.get("jd", "")))
+            and not notice_closed(job.get("jd", "")))
 
 
 def _flag(db, jid, job):
@@ -572,7 +572,11 @@ def _unsupported(clause):
     # must not become consent merely because the minimum degree happened to match.
     for marker in re.finditer(r"(?<![无不非])(?:必须|须|需(?:要)?|务必|仅限|只限|限于|必备|"
                               r"要求(?=具备|取得|持有|通过|熟练|掌握|有|能够|不少于|达到))", clause):
-        value = clause[marker.end():marker.end()+100]
+        value = clause[marker.end():]
+        # Form completeness is checked against the actual displayed education
+        # by webforms._education_notice. It is not a degree threshold.
+        if re.fullmatch(r"(?:完整|全部|逐条)(?:填写|列出|提供)(?:教育经历|教育背景|学历经历)", value):
+            continue
         if re.fullmatch(r"[:为是]*(?:具备|持有|通过|达到|取得|考过|学历|学位|不低于|至少){0,3}"
                         r"(?:本科|硕士(?:研究生)?|博士(?:研究生)?|学士|研究生|大专|专科|高中|中专|"
                         r"(?:大学)?英语[四六46]级|cet[-‐‑]?[46]|20\d\d届)"
